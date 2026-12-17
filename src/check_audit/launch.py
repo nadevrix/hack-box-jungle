@@ -357,7 +357,9 @@ class Running:
             done = _docker(
                 "run", "--rm", "--name", name, "--network", "none", "--read-only", "--cap-drop", "ALL",
                 "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--pids-limit", "32", "--memory", "128m",
-                "-v", f"{self._name}:/v:ro", IMAGE, "sh", "-c", "df -m --output=avail /v | tail -1; du -sm /v | cut -f1", timeout=45,
+                "-v", f"{self._name}:/v:ro", IMAGE, "sh", "-c",
+                # A pipe would hide a count that failed, and a failed count has to stop the project.
+                'free=$(df -m --output=avail /v | tail -1) && size=$(du -sm /v) && echo "$free ${size%%[!0-9]*}"', timeout=45,
             )
         except (ScanError, OSError, subprocess.TimeoutExpired):
             return None  # a tree made to be slow to count is too big as well
@@ -377,7 +379,7 @@ class Running:
         while not self._closed.wait(2):
             free = self._free_mb()
             if free is None:
-                return  # this computer cannot tell from here: the other watcher asks from its container
+                continue  # we cannot tell from here right now: the other watcher asks from its container
             if free < MIN_FREE_MB:
                 return self._stop_project()
 
