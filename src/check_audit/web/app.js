@@ -18,6 +18,7 @@ const store = {
 };
 const img = (name, className, more = {}) => h("img", { src: `/img/${name}.webp`, alt: "", className: className ?? "", ...more });
 const bold = (text) => h("b", {}, text);
+const plain = (text) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); // to search without accents
 
 const ANIMAL = { secrets: "macaws", code: "python", deps: "toucan-perched", devops: "panther", runs: "frog", outside: "caiman" };
 const BOXES = [["white", ["secrets", "code", "deps", "devops"]], ["black", ["runs", "outside"]]];
@@ -29,7 +30,6 @@ let t = TEXT[lang];
 let link = store.get("link", "");
 let packs = [];
 const chosen = new Set(); // blades
-const editing = new Set(); // packs with their tools in view
 let look = null; // what the project is made of
 let lookedAt = "";
 const use = (goal) => look?.useful?.[goal] ?? "yes";
@@ -97,7 +97,7 @@ async function lookInside() {
     look = files ? lookAt(files, packs) : null;
   }
   lookedAt = url;
-  chosen.clear(); editing.clear();
+  chosen.clear();
   packs.flatMap(fits).forEach((id) => chosen.add(id));
   choose();
 }
@@ -155,38 +155,61 @@ function choose() {
       paints.push(() => { box.checked = chosen.has(id); });
       return h("label", {}, box, h("i", { "aria-hidden": "true" }), h("span", {}, bold(name), about ? h("small", {}, about) : null));
     };
-    const inside = h("div", { className: "inside", id: `in-${pack.id}`, hidden: !editing.has(pack.id) }, [...knives].map(([tool, goals]) => {
-      const state = use(goals[0].id);
+    /* The window never makes the page longer, with five tools or with a hundred. */
+    const many = knives.size > 4;
+    const rows = [...knives].map(([tool, goals]) => {
+      const able = use(goals[0].id) === "yes";
       const own = goals.flatMap((goal) => goal.blades);
-      const whole = h("button", { type: "button", className: "tag wood", onclick: () => {
+      const about = t.forWhat[goals[0].id] ?? "";
+      const whole = h("button", { type: "button", className: "tag wood", onclick: (event) => {
+        event.preventDefault(); // it sits on the line that opens the tool
         const full = own.every((id) => chosen.has(id));
         own.forEach((id) => full ? chosen.delete(id) : chosen.add(id));
         sync();
       } });
-      paints.push(() => { whole.textContent = own.every((id) => chosen.has(id)) ? t.none : t.wholeTool; });
+      const some = h("span", { className: "some" });
+      paints.push(() => {
+        const n = own.filter((id) => chosen.has(id)).length;
+        whole.textContent = n === own.length ? t.none : t.wholeTool;
+        some.textContent = `${n}/${own.length}`;
+      });
       const alone = goals.length === 1;
-      return h("section", { className: `knife ${state}` },
-        h("header", {}, h("h4", {}, tool), h("span", { className: "for" }, t.forWhat[goals[0].id]), state === "yes" ? (own.length > 1 ? whole : null) : h("span", { className: "stamp" }, state === "later" ? t.later : t.noUse)),
-        alone ? h("p", {}, t.goals[goals[0].id][1]) : null,
-        state === "yes" ? h("div", { className: "blades" }, goals.flatMap((goal) => goal.blades.length > 1 ? goal.blades.map((id) => blade(id, t.blades[id])) : [blade(goal.blades[0], t.goals[goal.id][0], alone ? "" : t.goals[goal.id][1])])) : null);
-    }));
-    const edit = h("button", { type: "button", className: "tag wood", "aria-controls": `in-${pack.id}`, onclick: () => {
-      editing.has(pack.id) ? editing.delete(pack.id) : editing.add(pack.id);
-      sync();
-    } });
+      const names = [];
+      const name = (text) => { names.push(text); return text; };
+      const what = (goal) => t.goals[goal.id] ?? [goal.tool, ""];
+      const node = h("details", { className: `knife ${able ? "yes" : "no"}`, open: able && !many },
+        h("summary", {}, h("h4", {}, tool), h("span", { className: "for" }, about), able ? [some, whole] : h("span", { className: "stamp" }, t.noUse)),
+        alone ? h("p", {}, what(goals[0])[1]) : null,
+        able ? h("div", { className: "blades" }, goals.flatMap((goal) => goal.blades.length > 1 ? goal.blades.map((id) => blade(id, name(t.blades[id] ?? id))) : [blade(goal.blades[0], name(what(goal)[0]), alone ? "" : what(goal)[1])])) : null);
+      return { node, able, words: plain([tool, about, ...names].join(" ")) };
+    });
+    const idleRows = rows.filter((row) => !row.able);
+    const idleBox = idleRows.length ? h("details", { className: "idle-tools" }, h("summary", {}, t.idleTools(idleRows.length)), idleRows.map((row) => row.node)) : null;
+    const none = h("p", { className: "none-found", hidden: true, role: "status" }, t.notFound);
+    const find = many ? h("input", { type: "search", className: "find", placeholder: t.findTool, "aria-label": t.findTool, oninput: () => {
+      const wanted = plain(find.value.trim());
+      rows.forEach((row) => { row.node.hidden = !row.words.includes(wanted); });
+      if (idleBox) { idleBox.hidden = idleRows.every((row) => row.node.hidden); idleBox.open = Boolean(wanted); }
+      none.hidden = rows.some((row) => !row.node.hidden);
+    } }) : null;
+    const total = h("span", { className: "count" });
+    const shut = h("button", { type: "button", className: "btn", onclick: () => sheet.close() }, t.ready);
+    const sheet = h("dialog", { className: "tools", "aria-label": title, onclick: (event) => { if (event.target === sheet) sheet.close(); } },
+      h("header", {}, img(ANIMAL[pack.id]), h("h2", {}, title), find),
+      h("div", { className: "inside" }, rows.filter((row) => row.able).map((row) => row.node), none, idleBox),
+      h("footer", {}, total, shut));
+    const edit = h("button", { type: "button", className: "tag wood", "aria-haspopup": "dialog", onclick: () => sheet.showModal() }, t.edit);
     const count = h("span", { className: "count" });
     const idle = !ids.length;
     const node = h("article", { className: `tile pack ${pack.id}${idle ? " soon" : ""}` },
       h("h3", {}, title), h("p", {}, text), h("p", { className: "gives" }, bold(`${t.gives}: `), gives),
-      h("div", { className: "acts" }, idle ? h("span", { className: "stamp" }, pack.goals.some((goal) => use(goal.id) === "later") ? t.packLater : t.packNo) : [pick, edit, count]), inside, img(ANIMAL[pack.id], "sticker"));
+      h("div", { className: "acts" }, idle ? h("span", { className: "stamp" }, pack.goals.some((goal) => use(goal.id) === "later") ? t.packLater : t.packNo) : [pick, edit, count]), sheet, img(ANIMAL[pack.id], "sticker"));
     paints.push(() => {
       const n = ids.filter((id) => chosen.has(id)).length;
-      const open = editing.has(pack.id);
-      node.classList.toggle("on", n > 0); node.classList.toggle("open", open);
+      node.classList.toggle("on", n > 0);
       pick.textContent = n ? t.picked : t.pick; pick.setAttribute("aria-pressed", n > 0);
-      edit.textContent = open ? t.close : t.edit; edit.setAttribute("aria-expanded", open);
       count.textContent = n && n < ids.length ? t.someTools(n, ids.length) : t.tools(ids.length);
-      inside.hidden = !open;
+      total.textContent = t.someTools(n, ids.length);
     });
     return node;
   };
@@ -249,7 +272,7 @@ function showLine() {
 
 /* 4. The answers. */
 const reviews = (job) => job.results.flatMap((r) => r.items.map((i) => i.review));
-const serious = (job) => reviews(job).filter((r) => r.verdict !== "false_alarm" && SERIOUS.has(r.severity)).length;
+const serious = (job) => job.counts?.serious ?? reviews(job).filter((r) => r.verdict !== "false_alarm" && SERIOUS.has(r.severity)).length;
 function outcome(job) {
   if (job.state !== "done") return "none_";
   const states = job.results.map((r) => r.outcome);
@@ -258,23 +281,39 @@ function outcome(job) {
   return states.every((s) => s === "pass" || s === "not_needed") ? "pass" : "review";
 }
 const FACE = { fail: "jaguar", review: "panther", pass: "morpho", none_: "explorer" };
+const open_ = (job) => job.counts?.open ?? reviews(job).filter((r) => r.verdict !== "false_alarm").length;
+let wanted = "", onlyDanger = false, shown = 10;
+const when = (job) => new Date(job.created * 1000).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+/* The newest report of each project is a line. The older ones of the same project wait behind it. */
 function showAnswers() {
   const jobs = mine.jobs.filter((job) => !active(job));
-  const key = JSON.stringify([lang, "answers", jobs.map((j) => j.id)]);
+  const key = JSON.stringify([lang, "answers", jobs.map((j) => [j.id, j.joined])]);
   if (key === drawn) return;
   drawn = key;
+  const projects = new Map();
+  jobs.forEach((job) => projects.set(job.name, [...(projects.get(job.name) ?? []), job]));
+  const groups = [...projects.values()];
+  const list = h("ul", { className: "reports" });
+  const more = h("button", { type: "button", className: "btn stone", onclick: () => { shown += 20; fill(); } });
+  const find = h("input", { type: "search", className: "find", value: wanted, placeholder: t.findReport, "aria-label": t.findReport, oninput: () => { wanted = find.value; shown = 10; fill(); } });
+  const danger = h("button", { type: "button", className: "tag wood", onclick: () => { onlyDanger = !onlyDanger; shown = 10; fill(); } }, t.onlyDanger);
+  const line = (job, old) => {
+    const kind = outcome(job);
+    return h("a", { className: `report ${kind}${old ? " old" : ""}`, href: `/r/${job.id}` },
+      old ? null : img(FACE[kind]), h("div", {}, old ? null : h("h3", {}, job.name.split("/")[0], "/", h("wbr"), job.name.split("/")[1] ?? ""), h("p", {}, when(job), job.private ? ` · ${t.privateWord}` : "")),
+      h("span", { className: "open" }, job.state === "done" && open_(job) ? t.fixN(open_(job)) : ""), h("span", { className: `stamp ${kind}` }, t[kind]));
+  };
+  function fill() {
+    const word = plain(wanted.trim());
+    const fit = groups.filter(([job]) => plain(job.name).includes(word) && (!onlyDanger || outcome(job) === "fail"));
+    danger.setAttribute("aria-pressed", onlyDanger); danger.classList.toggle("wood", !onlyDanger);
+    list.replaceChildren(...(fit.length ? fit.slice(0, shown).map(([job, ...before]) => h("li", {}, line(job), before.length ? h("details", {}, h("summary", {}, t.before_(before.length)), before.map((old) => line(old, true))) : null)) : [h("li", { className: "none-found" }, t.notFound)]));
+    more.hidden = fit.length <= shown; more.textContent = t.moreReports(fit.length - shown);
+  }
   page("answers",
     h("div", { className: "panel-head" }, h("h1", {}, t.answersTitle), h("p", {}, t.answersLead)),
-    jobs.length ? h("div", { className: "finds" }, jobs.map((job) => {
-      const kind = outcome(job);
-      const rows = [[t.sent, new Date(job.created * 1000).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })],
-        [t.tookWord, t.minutes(Math.round((job.finished - job.created) / 60))], [t.foundWord, String(reviews(job).filter((r) => r.verdict !== "false_alarm").length)]];
-      return h("a", { className: `tile answer-tile ${kind}`, href: `/r/${job.id}` },
-        h("span", { className: `stamp ${kind}` }, t[kind]), h("h3", {}, job.name),
-        h("dl", {}, rows.map(([a, b]) => h("div", {}, h("dt", {}, a), h("dd", {}, b)))),
-        h("ul", { className: "marks" }, job.results.map((r) => h("li", {}, img(ANIMAL[r.check]), h("span", {}, t.packs[r.check][0]), h("b", { className: r.outcome }, t[r.outcome])))),
-        h("span", { className: "tag" }, t.open), img(FACE[kind], "sticker"));
-    })) : nothing(t.answersEmpty, "macaw-blue"));
+    jobs.length ? h("div", { className: "shelf" }, groups.length > 5 ? h("div", { className: "search" }, find, danger) : null, list, more) : nothing(t.answersEmpty, "macaw-blue"));
+  if (jobs.length) fill();
 }
 
 function found({ finding: f, review: v, lines, also, joined }, check) {
@@ -299,6 +338,13 @@ function copyButton(job) {
     setTimeout(() => { node.textContent = t.copy; }, 2500);
   } }, t.copy);
   return node;
+}
+/* A few at a time: the most serious are first. */
+const FIRST = 8;
+function firstOnes(items, draw) {
+  if (items.length <= FIRST + 2) return items.map(draw);
+  const rest = h("button", { type: "button", className: "btn stone rest-button", onclick: () => rest.replaceWith(...items.slice(FIRST).map(draw)) }, t.seeRest(items.length - FIRST));
+  return [...items.slice(0, FIRST).map(draw), rest];
 }
 function unseen(job, title = t.unreadTitle) {
   const rows = Object.entries(job.unread ?? {});
@@ -325,7 +371,7 @@ function showReport(job) {
       h("div", {}, job.joined === false ? h("section", { className: "note unseen", role: "status" }, h("h3", {}, job.tired ? t.tiredTitle : t.lateTitle), h("p", {}, job.tired ? t.tiredText : t.lateText)) : null, unseen(job), job.results.map((r) => h("section", { className: "box" },
         h("header", {}, img(ANIMAL[r.check]), h("h2", {}, t.packs[r.check][0]), h("span", { className: `stamp ${r.outcome}` }, t[r.outcome])),
         h("ul", { className: "ran" }, r.goals.map((g) => h("li", { className: g.state, title: g.note }, bold(g.tool), ` ${t.goals[g.goal][0]}: ${g.state === "ran" ? g.found : t[g.state === "failed" ? "not_checked" : "not_needed"]}`))),
-        r.items.map((item) => found(item, r.check)), r.items.length ? null : r.summary ? h("p", { className: "note" }, t.why[r.summary] ?? r.summary) : r.outcome === "pass" ? h("p", { className: "note" }, t.empty) : null,
+        firstOnes(r.items, (item) => found(item, r.check)), r.items.length ? null : r.summary ? h("p", { className: "note" }, t.why[r.summary] ?? r.summary) : r.outcome === "pass" ? h("p", { className: "note" }, t.empty) : null,
         r.facts?.requests ? h("p", { className: "note" }, t.load(r.facts.requests, r.facts.failed, r.facts.p95_ms)) : null))),
       h("aside", { className: "map" }, h("h2", {}, t.summary),
         h("dl", {}, [[t.heavyCount, count("critical", "high")], [t.mediumCount, count("medium")], [t.lowCount, count("low")]].map(([a, b]) => h("div", {}, h("dt", {}, a), h("dd", {}, String(b))))),

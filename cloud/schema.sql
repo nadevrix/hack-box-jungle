@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   name TEXT NOT NULL, goals TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', step TEXT NOT NULL DEFAULT '',
   message TEXT NOT NULL DEFAULT '', created REAL NOT NULL, finished REAL, tries INTEGER NOT NULL DEFAULT 0,
   joined INTEGER NOT NULL DEFAULT 1, tired INTEGER NOT NULL DEFAULT 0,
-  results TEXT NOT NULL DEFAULT '[]', unread TEXT NOT NULL DEFAULT '{}', report TEXT NOT NULL DEFAULT ''
+  results TEXT NOT NULL DEFAULT '[]', unread TEXT NOT NULL DEFAULT '{}', report TEXT NOT NULL DEFAULT '', brief TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state, created);
 CREATE INDEX IF NOT EXISTS jobs_owner ON jobs (owner, created);

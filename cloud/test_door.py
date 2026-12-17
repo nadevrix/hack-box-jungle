@@ -38,6 +38,11 @@ assert kitchen("next")[1]["id"] == ids[0], "a computer that was turned off goes 
 done = {"state": "done", "message": "", "results": [{"check": "secrets", "outcome": "pass", "items": []}], "unread": {}, "report": "# R", "joined": False, "tired": False}
 assert kitchen("done", id=ids[0], **done)[1]["kept"]
 assert ask(f"/api/audits/{ids[0]}/report.md")[1] == "# R"
+bad = {"review": {"verdict": "real", "severity": "high"}}
+kitchen("done", id=ids[0], **{**done, "results": [{"check": "secrets", "outcome": "fail", "items": [bad, bad]}]})
+listed = next(j for j in json.loads(ask("/api/mine", cookie=ana)[1])["jobs"] if j["id"] == ids[0])
+assert listed["counts"] == {"serious": 2, "open": 2} and listed["results"] == [{"check": "secrets", "outcome": "fail", "items": []}]
+assert len(json.loads(ask(f"/api/audits/{ids[0]}", cookie=ana)[1])["results"][0]["items"]) == 2, "the report itself is whole"
 assert kitchen("done", id=ids[0], **{**done, "joined": True, "report": "# R2"})[1]["kept"], "the AI improves it later"
 assert ask(f"/api/audits/{ids[0]}/report.md")[1] == "# R2"
 assert kitchen("next")[1]["id"] == ids[1]

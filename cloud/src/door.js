@@ -49,6 +49,14 @@ function fromHere(request) {
   if (origin !== new URL(request.url).origin) throw new Refused(403, "This comes from another page.");
 }
 
+/* For the list of answers: how it went, without the warnings. A hundred whole reports would be too much. */
+function shorten(results) {
+  const reviews = results.flatMap((row) => row.items.map((item) => item.review)).filter((review) => review.verdict !== "false_alarm");
+  return {
+    counts: { serious: reviews.filter((review) => ["critical", "high"].includes(review.severity)).length, open: reviews.length },
+    results: results.map(({ check, outcome }) => ({ check, outcome, items: [] })),
+  };
+}
 const mayRead = (job, who) => job && (!job.private || (who.account && job.account === who.account));
 async function view(env, job) {
   const ahead = job.state !== "waiting" ? 0
@@ -56,7 +64,7 @@ async function view(env, job) {
   return {
     id: job.id, name: job.name, goals: JSON.parse(job.goals), state: job.state, step: job.step, message: job.message,
     created: job.created, finished: job.finished, joined: !!job.joined, tired: !!job.tired, private: !!job.private,
-    results: JSON.parse(job.results), unread: JSON.parse(job.unread), ahead,
+    ...(job.brief && !job.results ? JSON.parse(job.brief) : { results: JSON.parse(job.results) }), unread: JSON.parse(job.unread), ahead,
   };
 }
 const awake = async (env) => ((await env.DB.prepare("SELECT seen FROM kitchen WHERE id = 1").first())?.seen ?? 0) > now() - AWAKE;
@@ -87,7 +95,9 @@ async function page(request, env, who, path) {
   if (method !== "GET") fromHere(request);
   if (path === "/api/packs") return json(PACKS);
   if (path === "/api/mine") {
-    const { results } = await env.DB.prepare("SELECT * FROM jobs WHERE agent = 0 AND (owner = ?1 OR (?2 > 0 AND account = ?2)) ORDER BY created DESC LIMIT 40").bind(who.owner, who.account).all();
+    const { results } = await env.DB.prepare(`SELECT id, name, goals, state, step, message, created, finished, joined, tired, private, account, unread, brief,
+      CASE WHEN brief = '' THEN results ELSE '' END AS results
+      FROM jobs WHERE agent = 0 AND (owner = ?1 OR (?2 > 0 AND account = ?2)) ORDER BY created DESC LIMIT 200`).bind(who.owner, who.account).all();
     const waiting = (await env.DB.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state IN ('waiting', 'running')").first()).n;
     return json({ jobs: await Promise.all(results.filter((job) => mayRead(job, who)).map((job) => view(env, job))), in_line: waiting, awake: await awake(env) });
   }
@@ -209,8 +219,8 @@ async function kitchen(request, env, path) {
     return json({});
   }
   if (path === "/api/kitchen/done") {
-    const [, saved] = await env.DB.batch([seen, env.DB.prepare(`UPDATE jobs SET state = ?, step = '', message = ?, results = ?, unread = ?, report = ?, joined = ?, tired = ?, finished = COALESCE(finished, ?) WHERE id = ? AND state != 'waiting'`)
-      .bind(body.state, body.message, JSON.stringify(body.results), JSON.stringify(body.unread), body.report, body.joined ? 1 : 0, body.tired ? 1 : 0, now(), body.id)]);
+    const [, saved] = await env.DB.batch([seen, env.DB.prepare(`UPDATE jobs SET state = ?, step = '', message = ?, results = ?, unread = ?, report = ?, brief = ?, joined = ?, tired = ?, finished = COALESCE(finished, ?) WHERE id = ? AND state != 'waiting'`)
+      .bind(body.state, body.message, JSON.stringify(body.results), JSON.stringify(body.unread), body.report, JSON.stringify(shorten(body.results)), body.joined ? 1 : 0, body.tired ? 1 : 0, now(), body.id)]);
     return json({ kept: saved.meta.changes > 0 });
   }
   await seen.run();
