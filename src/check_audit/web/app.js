@@ -249,7 +249,7 @@ function showAnswers() {
     jobs.length ? h("div", { className: "finds" }, jobs.map((job) => {
       const kind = outcome(job);
       const rows = [[t.sent, new Date(job.created * 1000).toLocaleString(lang, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })],
-        [t.tookWord, t.minutes(Math.round((job.finished - job.created) / 60))], [t.foundWord, String(serious(job))]];
+        [t.tookWord, t.minutes(Math.round((job.finished - job.created) / 60))], [t.foundWord, String(reviews(job).filter((r) => r.verdict !== "false_alarm").length)]];
       return h("a", { className: `tile answer-tile ${kind}`, href: `/r/${job.id}` },
         h("span", { className: `stamp ${kind}` }, t[kind]), h("h3", {}, job.name),
         h("dl", {}, rows.map(([a, b]) => h("div", {}, h("dt", {}, a), h("dd", {}, b)))),
