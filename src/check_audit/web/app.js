@@ -41,7 +41,7 @@ let drawn = "";
 
 const active = (job) => job.state === "waiting" || job.state === "running";
 const short = (url) => url.replace(/^https:\/\/github\.com\//, "").replace(/(\.git)?\/?$/, "");
-const page = (scene, ...kids) => { document.body.className = scene; main.replaceChildren(...kids); };
+const page = (scene, ...kids) => { document.body.className = scene; main.replaceChildren(...kids.filter(Boolean)); };
 const button = (text, href, more = "") => h("a", { className: `btn ${more}`, href }, text);
 
 /* 1. The cover: everybody looks at the link. */
