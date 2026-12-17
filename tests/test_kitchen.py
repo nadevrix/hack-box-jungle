@@ -1,8 +1,11 @@
+import subprocess
 import threading
 
 from check_audit.engine import Report
 from check_audit.kitchen import Remote, serve
 from check_audit.models import CheckResult, Finding, Review, ReviewedFinding
+
+from check_audit.scanners import clean_leftovers
 
 
 class Door:
@@ -54,3 +57,13 @@ def test_a_report_deleted_by_its_owner_is_forgotten(tmp_path):
 def test_a_report_that_the_ai_has_not_finished_stays_until_then(tmp_path):
     run(tmp_path, kept=True, joined=False)
     assert len(list(tmp_path.glob("*.json"))) == 1
+
+
+def test_code_left_by_a_power_cut_is_deleted_at_the_next_start(tmp_path, monkeypatch):
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr("check_audit.scanners.run_capped", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    for name in ("jungle-ab12cd_9", "jungle-npm-ab12cd_9", "jungle-of-someone-else"):
+        (tmp_path / name / "project").mkdir(parents=True)
+        (tmp_path / name / "project" / "secret.py").write_text("x")
+    clean_leftovers()
+    assert [p.name for p in tmp_path.iterdir()] == ["jungle-of-someone-else"]

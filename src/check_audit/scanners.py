@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets as rnd
+import shutil
 import subprocess
+import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -69,6 +72,10 @@ def clean_leftovers() -> None:
     """Remove what a stopped server left behind. Call it only before the line starts."""
 
     run_capped(["docker", "rm", "-f", _STORE], timeout=60)  # so a new list of places is used
+    # A computer that loses power does not delete the copies of the code it was working on.
+    for folder in Path(tempfile.gettempdir()).glob("jungle-*"):
+        if re.fullmatch(r"jungle-(look-|npm-)?[a-z0-9_]{8}", folder.name) and not folder.is_symlink() and folder.owner() == Path.home().owner():
+            shutil.rmtree(folder, ignore_errors=True)
 
     for kind, flag in (("container", "-aq"), ("volume", "-q")):
         words = ["ps", flag] if kind == "container" else ["volume", "ls", flag]
