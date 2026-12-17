@@ -28,6 +28,8 @@ seen = json.loads(ask("/api/mine", cookie=ana)[1])
 assert [j["id"] for j in seen["jobs"]] == [ids[2], ids[0]] and seen["in_line"] == 3 and seen["awake"] is True
 assert seen["jobs"][0]["ahead"] == 2, "order of arrival, with everybody"
 
+assert ask("/check/owner/from-a-page", ip="2001:db8:1:2::9", **{"Sec-Fetch-Site": "cross-site"})[0] == 403
+
 work = kitchen("next")[1]
 assert work["id"] == ids[0] and work["goals"] == ["gitleaks.other", "osv"] and work["token"] == ""
 kitchen("step", id=ids[0], step="secrets|Gitleaks", results=[])
@@ -52,6 +54,11 @@ kitchen("done", id=job["id"], **done)
 assert ask(f"/check/owner/{OTHER}?only=secrets")[0] == 200 and not kitchen("next")[1]
 assert ask(f"/check/owner/{OTHER}?only=all")[0] == 422 and ask("/check/owner/..%2f..")[0] == 404
 assert ask(f"/check/owner/{OTHER}", Authorization="Bearer jungle_" + "x" * 43)[0] == 401
+
+sixes = [ask(f"/check/owner/six-{n}-{OTHER}", ip=f"2001:db8:1:2:{n}::1")[0] for n in range(3)]
+assert sixes == [202, 202, 429], "one home with many IPv6 addresses is one visitor"
+while (job := kitchen("next")[1]).get("id"):
+    kitchen("done", id=job["id"], **done)
 
 for path, method in (("/api/repos", "GET"), ("/api/key", "POST"), ("/api/me", "DELETE")):
     assert ask(path, method, cookie=ana)[0] == 401, path

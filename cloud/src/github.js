@@ -17,8 +17,9 @@ export function api(path, token) {
 }
 
 export async function begin(env, owner, place) {
-  const waiting = await env.DB.prepare("SELECT COUNT(*) AS n FROM logins WHERE place = ? AND until > ?").bind(place, now()).first();
-  if (waiting.n >= 5) return null;
+  // Each try leaves its own row, so a new code does not hide the ones before.
+  const tried = await env.DB.prepare("INSERT INTO login_tries (place, at) SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM login_tries WHERE place = ?1 AND at > ?2 - 900) < 8").bind(place, now()).run();
+  if (!tried.meta.changes) return null;
   const said = await oauth("device/code", { client_id: env.GITHUB_CLIENT_ID });
   if (!said.device_code) return null;
   await env.DB.prepare("INSERT OR REPLACE INTO logins (owner, code, until, place) VALUES (?, ?, ?, ?)")

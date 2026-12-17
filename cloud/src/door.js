@@ -7,7 +7,7 @@ import { hash, mark, random, same } from "./vault.js";
 
 const REPO = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}\/?$)[A-Za-z0-9._-]{1,100}?)(\.git)?\/?$/;
 const BLADES = PACKS.flatMap((pack) => pack.goals.flatMap((goal) => goal.blades));
-const MAX_WAITING = 60, MAX_EACH = 2, SAME_REPORT = 3600, AWAKE = 60;
+const MAX_WAITING = 60, MAX_EACH = 2, SAME_REPORT = 3600, AWAKE = 60, MAX_REPORT = 1_800_000;  // a row of the database holds 2 MB
 const BAD_LINK = "Paste a public link like https://github.com/owner/project.";
 const now = () => Date.now() / 1000;
 
@@ -15,20 +15,31 @@ class Refused extends Error { constructor(status, text, wait) { super(text); thi
 const json = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const words = (body, status = 200, more = {}) => new Response(body, { status, headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...more } });
 
-/* Who is asking: a random name in a cookie, and an account if they entered with GitHub or sent a key. */
-async function visitor(request, env) {
+/* Somebody at home owns a whole /64 of IPv6 addresses: all of it is one visitor. */
+function network(address) {
+  if (!address.includes(":")) return address;
+  const [left, right = ""] = address.split("::");
+  const head = left.split(":").filter(Boolean), tail = right.split(":").filter(Boolean);
+  const whole = address.includes("::") ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail] : head;
+  return whole.slice(0, 4).map((part) => parseInt(part, 16).toString(16)).join(":");
+}
+/* Who is asking. On the page it is a random name in a cookie, with an account if they entered with GitHub.
+   At the address for AI agents only a key counts, and a key is good for nothing else. */
+async function visitor(request, env, agent) {
   let name = /(?:^|;\s*)explorer=([\w-]{32})(?:;|$)/.exec(request.headers.get("Cookie") ?? "")?.[1];
   const fresh = !name;
   name ??= random(24);
-  const who = { owner: await hash(name), place: await mark(env, request.headers.get("CF-Connecting-IP") ?? ""), account: 0, cookie: fresh ? name : "" };
+  const who = { owner: await hash(name), place: await mark(env, network(request.headers.get("CF-Connecting-IP") ?? "")), account: 0, cookie: fresh ? name : "" };
+  if (!agent) {
+    if (!fresh) who.account = (await env.DB.prepare("SELECT account FROM sessions WHERE owner = ?").bind(who.owner).first())?.account ?? 0;
+    return who;
+  }
   const key = /^Bearer (jungle_[\w-]{43})$/.exec(request.headers.get("Authorization") ?? "")?.[1];
   if (key) {
     const row = await env.DB.prepare("SELECT id FROM accounts WHERE key_hash = ?").bind(await hash(key)).first();
     if (!row) throw new Refused(401, "That key does not work any more. The person can make a new one on the page.");
     who.account = row.id;
     who.key = true;
-  } else if (!fresh) {
-    who.account = (await env.DB.prepare("SELECT account FROM sessions WHERE owner = ?").bind(who.owner).first())?.account ?? 0;
   }
   return who;
 }
@@ -158,7 +169,11 @@ async function check(request, env, who) {
     AND (private = 0 OR (?4 > 0 AND account = ?4)) ORDER BY private DESC, created DESC LIMIT 1`).bind(name, JSON.stringify(goals), now() - SAME_REPORT, who.account).first();
   // "Could not download" is not an answer for somebody who comes back with a key.
   const stale = job && job.state === "refused" && who.key;
-  if (!job || stale || (url.searchParams.get("fresh") && ["done", "refused"].includes(job.state))) job = await add(env, who, name, goals, true);
+  if (!job || stale || (url.searchParams.get("fresh") && ["done", "refused"].includes(job.state))) {
+    // A page of somebody else must not start work through the browser of a visitor.
+    if (request.headers.get("Sec-Fetch-Site") === "cross-site") throw new Refused(403, "Open this address yourself, not from another page.");
+    job = await add(env, who, name, goals, true);
+  }
   if (job.state === "waiting" || job.state === "running") {
     const { ahead } = await view(env, job);
     const sleeping = !(await awake(env));
@@ -175,7 +190,9 @@ async function check(request, env, who) {
 async function kitchen(request, env, path) {
   const key = /^Bearer (.+)$/.exec(request.headers.get("Authorization") ?? "")?.[1] ?? "";
   if (!env.KITCHEN_KEY || request.method !== "POST" || !(await same(key, env.KITCHEN_KEY))) throw new Refused(404, "Nothing here.");
-  const body = await request.json();
+  const sent = await request.text();
+  if (sent.length > MAX_REPORT) throw new Refused(413, "Too large.");
+  const body = JSON.parse(sent);
   const seen = env.DB.prepare("INSERT INTO kitchen (id, seen) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET seen = ?1").bind(now());
   if (path === "/api/kitchen/next") {
     // It only asks when its hands are free, so what still says "running" was left half done.
@@ -207,7 +224,7 @@ export default {
       if (path === "/llms.txt") return words(GUIDE.replaceAll("{base}", url.origin));
       if (path === "/robots.txt") return new Response("User-agent: *\nDisallow: /check/\nDisallow: /r/\nDisallow: /api/\n");
       if (path.startsWith("/api/kitchen/")) return await kitchen(request, env, path);
-      const who = await visitor(request, env);
+      const who = await visitor(request, env, agent);
       const reply = agent && request.method === "GET" ? await check(request, env, who) : await page(request, env, who, path);
       if (who.cookie && !agent) reply.headers.append("Set-Cookie", `explorer=${who.cookie}; Max-Age=31536000; Path=/; HttpOnly; Secure; SameSite=Lax`);
       return reply;
@@ -224,6 +241,7 @@ export default {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM jobs WHERE created < ? AND state NOT IN ('waiting', 'running')").bind(now() - 30 * 86400),
       env.DB.prepare("DELETE FROM logins WHERE until < ?").bind(now()),
+      env.DB.prepare("DELETE FROM login_tries WHERE at < ?").bind(now() - 3600),
       env.DB.prepare("DELETE FROM sessions WHERE created < ?").bind(now() - 180 * 86400),
       env.DB.prepare("DELETE FROM accounts WHERE refresh_until < ? AND access_until < ?").bind(now(), now()),
     ]);

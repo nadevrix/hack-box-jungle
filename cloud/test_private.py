@@ -14,7 +14,7 @@ sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
 owner = lambda cookie: sha(cookie.split("=", 1)[1])
 now = time.time()
 rows = [
-    "DELETE FROM accounts", "DELETE FROM sessions", "DELETE FROM jobs",
+    "DELETE FROM login_tries", "DELETE FROM accounts", "DELETE FROM sessions", "DELETE FROM jobs",
     f"INSERT INTO accounts VALUES (1, 'ana', 'x.x', {now + 9e6}, 'x.x', {now + 9e6}, '{sha(key)}'), (2, 'leo', 'x.x', {now + 9e6}, 'x.x', {now + 9e6}, '')",
     f"INSERT INTO sessions VALUES ('{owner(ana)}', 1, {now}), ('{owner(leo)}', 2, {now})",
     "INSERT INTO jobs (id, owner, place, account, agent, private, name, goals, state, created, finished, report) VALUES "
@@ -34,6 +34,10 @@ assert code == 200 and "SECRET REPORT" in body
 for headers in ({}, {"cookie": leo}):  # without the key it is a new question about a public project
     code, body, _ = ask("/check/ana/secret?only=deps", ip="203.0.113.77", **headers)
     assert "SECRET" not in body, body
+
+for path, method in (("/api/key", "POST"), ("/api/key", "DELETE"), ("/api/me", "DELETE"), ("/api/repos", "GET")):
+    assert ask(path, method, Authorization=f"Bearer {key}")[0] == 401, "a key cannot touch the account"
+assert json.loads(ask("/api/mine", Authorization=f"Bearer {key}")[1])["jobs"] == []
 
 mine = json.loads(ask("/api/key", "POST", cookie=ana)[1])["key"]
 assert ask("/check/ana/secret?only=deps", Authorization=f"Bearer {key}")[0] == 401, "the old key is dead"

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .engine import Minds, audit, join_later, minds_for
 from .jobs import Job, Line
+from .models import CheckResult
 from .report import to_markdown
 from .scanners import clean_leftovers, run_docker
 from .shell import run_capped
@@ -41,7 +42,7 @@ class Door:
     def insist(self, what: str, **fields: object) -> dict:
         """For a finished report: the internet may come back in a minute."""
 
-        wait = 2
+        wait, refused = 2, 0
         while True:
             try:
                 return self.say(what, **fields)
@@ -49,16 +50,31 @@ class Door:
                 if exc.code < 500 and exc.code != 429:
                     log.error("The door refused %s: %s", what, exc.code)
                     return {}
+                refused += 1
+                if refused > 10:
+                    log.error("The door cannot take %s", what)
+                    return {}
             except OSError:
                 pass
             time.sleep(wait)
             wait = min(wait * 2, 60)
 
 
-def _shown(job: Job) -> list[dict]:
+def _fitting(results: list[CheckResult]) -> list[CheckResult]:
+    """A project made to give thousands of warnings must not be too big for the door: the worst stay."""
+
+    most = 200
+    while True:
+        kept = [r.model_copy(update={"items": r.items[:most]}) for r in results]
+        if sum(len(r.model_dump_json()) for r in kept) < 700_000 or most < 2:
+            return kept
+        most //= 2
+
+
+def _shown(results: list[CheckResult]) -> list[dict]:
     """What the page needs. Logs and pages of a project stay here."""
 
-    rows = [result.model_dump() for result in job.results]
+    rows = [result.model_dump() for result in results]
     for row in rows:
         for item in row["items"]:
             for finding in (item["finding"], *item["also"]):
@@ -75,10 +91,20 @@ class Remote(Line):
 
     def _save(self, job: Job) -> None:
         super()._save(job)
+        results = _fitting(job.results)
+        report = to_markdown(job.name, results, job.unread)
+        left = sum(len(r.items) for r in job.results) - sum(len(r.items) for r in results)
+        if left:
+            report += f"\n{left} more warnings did not fit. The most serious ones are above.\n"
         sent = self._door.insist(
-            "done", id=job.id, state=job.state, message=job.message, results=_shown(job), unread=job.unread,
-            joined=job.joined, tired=job.tired, report=to_markdown(job.name, job.results, job.unread),
+            "done", id=job.id, state=job.state, message=job.message, results=_shown(results), unread=job.unread,
+            joined=job.joined, tired=job.tired, report=report[:700_000],
         )
+        if not sent:  # the door answered, but it could not take it: the line must go on
+            self._door.insist(
+                "done", id=job.id, state="broken", results=[], unread={}, joined=True, tired=False, report="",
+                message="Something failed on our side. Nothing was decided about your project.",
+            )
         self.sent.add(job.id)
         if job.joined or job.tired or not sent.get("kept"):
             # Nothing more to do with it, or its owner deleted it: no copy stays on this computer.
@@ -104,7 +130,7 @@ def serve(door: Door, line: Remote, tokens: dict[str, str], stop: threading.Even
             latest = json.dumps([job.step, len(job.results)])
             try:
                 # Saying the same again is how the door knows that we are awake.
-                door.say("alive") if latest == news else door.say("step", id=job.id, step=job.step, results=_shown(job))
+                door.say("alive") if latest == news else door.say("step", id=job.id, step=job.step, results=_shown(_fitting(job.results)))
                 news = latest
             except (OSError, ValueError):
                 pass

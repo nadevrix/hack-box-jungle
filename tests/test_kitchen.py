@@ -2,7 +2,7 @@ import subprocess
 import threading
 
 from check_audit.engine import Report
-from check_audit.kitchen import Remote, serve
+from check_audit.kitchen import Remote, _fitting, serve
 from check_audit.models import CheckResult, Finding, Review, ReviewedFinding
 
 from check_audit.scanners import clean_leftovers
@@ -67,3 +67,14 @@ def test_code_left_by_a_power_cut_is_deleted_at_the_next_start(tmp_path, monkeyp
         (tmp_path / name / "project" / "secret.py").write_text("x")
     clean_leftovers()
     assert [p.name for p in tmp_path.iterdir()] == ["jungle-of-someone-else"]
+
+
+def test_thousands_of_warnings_are_cut_and_the_worst_stay():
+    def item(n):
+        return ReviewedFinding(
+            finding=Finding(id="", tool="T", rule="r", title=f"{n} " + "x" * 390, file="a.py", line=n, tool_severity="low"),
+            review=Review(verdict="unreviewed", severity="low", reason="", reviewed_by="T"),
+        )
+
+    kept = _fitting([CheckResult(check="code", outcome="fail", summary="", items=[item(n) for n in range(5000)])])
+    assert kept[0].items[0].finding.line == 0 and 50 < len(kept[0].items) <= 200
