@@ -75,7 +75,9 @@ export async function repos(token) {
     const rest = await Promise.all(Array.from({ length: Math.max(0, more - 1) }, (_, n) => part(id, n + 2)));
     return [first, ...rest].flatMap((said) => said.repositories ?? []);
   }));
-  return lists.flat().map((repo) => ({ name: repo.full_name, private: repo.private })).sort((a, b) => b.private - a.private || a.name.localeCompare(b.name));
+  const names = lists.flat().map((repo) => ({ name: repo.full_name, private: repo.private })).sort((a, b) => b.private - a.private || a.name.localeCompare(b.name));
+  // GitHub has one screen for each account where the person adds or removes projects.
+  return { repos: names, places: places.map((place) => ({ login: place.account?.login ?? "", all: place.repository_selection === "all", address: place.html_url })).filter((place) => place.address?.startsWith("https://github.com/")) };
 }
 /* Is it a private project that this person let us read? */
 export async function isPrivate(token, name) {

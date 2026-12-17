@@ -132,7 +132,7 @@ async function page(request, env, who, path) {
   if (path === "/api/repos") {
     const token = await tokenOf(env, who.account);
     if (!token) throw new Refused(401, "Enter with GitHub first.");
-    return json({ repos: await repos(token) });
+    return json(await repos(token));
   }
   if (path === "/api/key" && method === "POST") {
     const key = `jungle_${random(32)}`;

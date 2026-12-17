@@ -371,7 +371,9 @@ function signIn(box) {
 async function signedIn(box) {
   const list = h("div", { role: "status" }, t.reposWait);
   const place = h("div", {});
+  const edit = h("div", {});
   const install = `https://github.com/apps/${me.app}/installations/new`;
+  const pick = h("a", { className: "btn", href: install, target: "_blank", rel: "noopener" }, t.reposPick);
   const leave = h("button", { type: "button", className: "btn stone", onclick: async () => {
     if (!confirm(t.leaveAsk)) return;
     const said = await send("/api/me", "DELETE");
@@ -388,7 +390,7 @@ async function signedIn(box) {
   } }, me.key ? t.keyNew : t.keyMake);
   const dropKey = me.key ? h("button", { type: "button", className: "btn stone", onclick: async () => { if ((await send("/api/key", "DELETE")).ok) { me.key = false; showPrivate(); } } }, t.keyDrop) : null;
   box.replaceChildren(
-    h("section", { className: "sheet" }, h("h2", {}, `${t.hello} ${me.login}`), list, h("div", { className: "acts" }, h("a", { className: "btn", href: install, target: "_blank", rel: "noopener" }, t.reposPick), h("button", { type: "button", className: "btn stone", onclick: () => showPrivate() }, t.reposAgain))),
+    h("section", { className: "sheet" }, h("h2", {}, `${t.hello} ${me.login}`), list, edit, h("div", { className: "acts" }, pick, h("button", { type: "button", className: "btn stone", onclick: () => showPrivate() }, t.reposAgain))),
     h("section", { className: "sheet" }, h("h2", {}, t.keyTitle), h("p", {}, t.keyText), h("div", { className: "acts" }, makeKey, dropKey), place),
     h("section", { className: "sheet" }, h("h2", {}, t.leaveTitle), h("p", {}, t.leaveText), leave));
   const how = h("details", { open: true }, h("summary", {}, bold(t.howTitle)), h("ol", {}, t.how.map((row) => h("li", {}, row))));
@@ -400,7 +402,12 @@ async function signedIn(box) {
     if (reply?.status === 401) { me.login = ""; showPrivate(); return; }
     if (!reply?.ok) { list.replaceChildren(h("p", {}, t.offline)); return; }
     const repos = data.repos;
+    const places = data.places ?? [];
     if (repos.length) how.open = false;
+    how.hidden = places.length > 0;
+    pick.textContent = places.length ? t.reposOther : t.reposPick;
+    pick.classList.toggle("stone", places.length > 0);
+    edit.replaceChildren(...(places.length ? [h("p", {}, places.some((p) => p.all) ? t.reposAll : t.reposEdit), h("div", { className: "acts" }, places.map((p) => h("a", { className: "btn", href: p.address, target: "_blank", rel: "noopener" }, places.length > 1 ? `${t.reposChange}: ${p.login}` : t.reposChange)))] : []));
     list.replaceChildren(...(repos.length ? [h("p", {}, t.reposTap), h("ul", { className: "repos" }, repos.map((repo) => h("li", {}, h("button", { type: "button", onclick: () => { link = `https://github.com/${repo.name}`; store.set("link", link); go("/choose"); } }, bold(repo.name), h("span", { className: `stamp ${repo.private ? "review" : ""}` }, repo.private ? t.privateWord : t.publicWord)))))] : [h("p", {}, t.reposNone)]));
   }
   // The person goes to GitHub in another tab: when they come back, the list is already new.
