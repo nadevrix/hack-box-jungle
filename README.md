@@ -8,7 +8,7 @@
 
 [![The cover of Hack Box Jungle: a jungle with a field for a GitHub link](docs/img/cover.jpg)](https://hack-box-jungle.pages.dev)
 
-**[Live page](https://hack-box-jungle.pages.dev)** · **[Demo video](VIDEO_URL)** · **[Building Blocks Tested](BUILDING_BLOCKS_TESTED.md)** · **[What We Learned](WHAT_WE_LEARNED.md)**
+**[Live page](https://hack-box-jungle.pages.dev)** · **[Demo video](https://youtu.be/rFqNUuIngI4)** · **[Building Blocks Tested](BUILDING_BLOCKS_TESTED.md)** · **[What We Learned](WHAT_WE_LEARNED.md)**
 
 Built for [Cortensor Hackathon #5](https://dorahacks.io/hackathon/2418/detail) on `openminion==0.1.27`.
 
@@ -28,11 +28,11 @@ Two [OpenMinion](https://github.com/openminion/openminion) agents on Cortensor P
 
 Nothing to install for any of these.
 
-1. **The page.** Open https://hack-box-jungle.pages.dev, paste a public GitHub link and press Next. The tools usually take one to five minutes.
+1. **The page.** Open https://hack-box-jungle.pages.dev, paste a public GitHub link and press Next. The tools usually take one to five minutes. No project at hand? Paste `https://github.com/nadevrix/leaky-shop`, a very small shop that is broken on purpose, and all six questions have something to say.
 2. **One address, for scripts and AI agents.** No key and no account:
 
    ```bash
-   curl -i https://hack-box-jungle.pages.dev/check/nadevrix/hack-box-jungle
+   curl -i https://hack-box-jungle.pages.dev/check/nadevrix/leaky-shop
    # 202 while it works. Ask again as the Retry-After header says, and it becomes 200 with the report in Markdown.
    ```
 
