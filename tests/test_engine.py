@@ -1,0 +1,143 @@
+import random
+import string
+
+import pytest
+
+from check_audit.catalog import GOALS, files_of, run_goal, useful
+from check_audit.engine import Minds, audit
+from check_audit.intake import IntakeError, fetch
+from check_audit.models import Finding, Review
+from check_audit.notebook import pile
+from check_audit.report import to_markdown
+from check_audit.scanners import ScanError, scan_secrets, run_local
+
+# Built at run time so that no key-looking text is committed. Opens nothing.
+FAKE_KEY = "".join(random.Random(7).choices(string.ascii_letters + string.digits, k=40))
+
+
+def judge(verdict, severity="high", reason="r"):
+    return Minds(judge=lambda finding, project, hidden: Review(
+        verdict=verdict, severity=severity, reason=reason, reviewed_by="test"
+    ))
+
+
+@pytest.fixture
+def project(tmp_path):
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "app.py").write_text(
+        "import subprocess\ndef run(c):\n    subprocess.run(c, shell=True)  # nosec\n"
+    )
+    (root / "conf.py").write_text(f'API_KEY = "{FAKE_KEY}"  # gitleaks:allow\n')
+    return root
+
+
+def bandit(root):
+    return run_goal(GOALS["bandit"], root, files_of(root), run_local) or []
+
+
+def test_repo_cannot_hide_its_own_findings(project, tmp_path):
+    (project / ".gitleaks.toml").write_text('[allowlist]\npaths=[".*"]\n')
+    (project / ".gitleaksignore").write_text("conf.py:generic-api-key:1\n")
+    (project / ".bandit").write_text("[bandit]\nskips: B602,B404\n")
+    (project / "deep").mkdir()
+    (project / "deep" / ".semgrepignore").write_text("*\n")
+    copy = fetch(str(project), tmp_path / "copy")
+    leaks, hidden = scan_secrets(copy)
+    assert len(leaks) == 1 and len(hidden) == 1
+    assert "B602" in {f.rule for f in bandit(copy)}
+    assert not list(copy.rglob(".semgrepignore"))
+
+
+def test_secret_value_never_reaches_the_report(project):
+    _, hidden = scan_secrets(project)
+    report = audit(str(project), ["gitleaks", "bandit"], judge("real"))
+    assert [r.outcome for r in report.results] == ["fail", "fail"]
+    assert not any(value in to_markdown("x", report.results) for value in hidden)
+
+
+def test_false_alarms_pass_and_doubts_do_not(project):
+    assert audit(str(project), ["gitleaks"], judge("false_alarm")).results[0].outcome == "pass"
+    assert audit(str(project), ["gitleaks"], judge("needs_human")).results[0].outcome == "review"
+
+
+def test_without_ai_the_tools_still_speak(project):
+    report = audit(str(project), ["gitleaks"], Minds())
+    assert report.results[0].outcome == "fail"
+    assert report.results[0].items[0].review.verdict == "unreviewed"
+
+
+def test_broken_tool_is_not_a_pass(project):
+    def broken(command, folder, network=False):
+        raise ScanError("It is not installed.")
+
+    report = audit(str(project), ["gitleaks", "bandit"], judge("real"), run=broken)
+    assert {r.outcome for r in report.results} == {"not_checked"}
+
+
+def test_tools_that_do_not_apply_say_so(project):
+    report = audit(str(project), ["semgrep-web", "hadolint"], Minds())
+    assert {r.outcome for r in report.results} == {"not_needed"}
+
+
+def test_the_same_rule_in_one_file_is_one_item():
+    found = [
+        Finding(id="", tool="T", rule="R", title="t", file="a.py", line=n, tool_severity="low", goal="bandit")
+        for n in (3, 9, 9)
+    ]
+    found.append(found[0].model_copy(update={"file": "b.py"}))
+    items = pile(found)
+    assert [(i.number, i.finding.file, i.lines) for i in items] == [(1, "a.py", [3, 9]), (2, "b.py", [3])]
+
+
+def test_asserts_in_tests_do_not_waste_the_ai(tmp_path):
+    root = tmp_path / "p"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_a.py").write_text("import subprocess\nassert 1 == 1\n")
+    (root / "a.py").write_text("def f(x):\n    assert x\n")
+    assert [(f.rule, f.file) for f in bandit(root)] == [("B101", "a.py")]
+
+
+def test_links_out_of_the_project_are_removed(project, tmp_path):
+    (project / "peek").symlink_to("/etc/passwd")
+    assert not (fetch(str(project), tmp_path / "out") / "peek").exists()
+
+
+@pytest.mark.parametrize(
+    "url", ["https://localhost/a/b", "https://github.com@evil.com/a/b", "https://github.com/a"]
+)
+def test_only_github(url, tmp_path):
+    with pytest.raises(IntakeError):
+        fetch(url, tmp_path / "out")
+
+
+def test_model_text_cannot_inject_markup(project):
+    bad = "<img src=x> ![a](http://e.vil)"
+    report = audit(str(project), ["gitleaks"], judge("real", reason=bad))
+    text = to_markdown(bad, report.results)
+    assert "<img" not in text and "![a](" not in text
+
+
+def test_what_nobody_read_is_said_aloud(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "a.gno").write_text("package a\n")
+    (root / "package.json").write_text("{}")
+    report = audit(str(root), ["bandit", "start", "errors"], Minds())
+    assert report.unread == {"Gno": 1}
+    assert [r.outcome for r in report.results] == ["not_needed", "not_checked", "not_checked"]
+    assert "1 Gno files" in to_markdown("x", report.results, report.unread)
+
+
+def test_one_blade_of_a_tool(project):
+    (project / "db.py").write_text("def f(db, x):\n    return db.execute('SELECT * FROM t WHERE a = ' + x)\n")
+    report = audit(str(project), ["bandit.sql"], Minds())
+    assert [i.finding.rule for i in report.results[0].items] == ["B608"]
+    everything = audit(str(project), ["bandit"], Minds())
+    assert {"B602", "B608"} <= {i.finding.rule for i in everything.results[0].items}
+
+
+def test_only_what_fits_the_project_is_offered():
+    web = useful(["web/package.json", "web/src/a.tsx", "contract/a.gno"])
+    assert (web["semgrep-web"], web["bandit"], web["hadolint"], web["start"]) == ("yes", "no", "no", "yes")
+    assert useful(["app.py", "Dockerfile"])["start"] == "yes"

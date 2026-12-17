@@ -1,0 +1,534 @@
+"""Install a stranger's project (Python or JavaScript), start it with no network, and look at it from outside.
+
+Two containers, so that untrusted code never has a network:
+1. Install: has internet, but runs no code of the project: pip takes ready-made wheels only, and
+   npm runs no install scripts and gets a package.json with nothing but plain versions.
+2. Run: no network at all. The probe joins this container and talks to 127.0.0.1.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets as rnd
+import subprocess
+import time
+import tempfile
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .models import Finding
+from .scanners import ScanError, mask
+
+IMAGE = "check-runner:0.1.0"
+NODE_IMAGE = "node:22-slim"
+FONTS = Path(__file__).parent / "rules" / "fonts.js"
+OUTSIDE_IMAGE = "check-outside:0.1.0"
+URL = "http://127.0.0.1:8000"
+INSTALL_SECONDS = 300
+START_SECONDS = 40
+BUILD_SECONDS = 240  # a JavaScript project is built before it starts
+SCRIPT_SECONDS = 20
+MAX_REQUIREMENTS = 200
+_SKIP = {"tests", "test", "docs", "examples", "node_modules", ".venv", "venv"}
+_WEB = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(Flask|FastAPI)\(", re.M)
+_FACTORY = re.compile(r"^def (create_app|make_app)\(", re.M)
+_PLAIN = re.compile(r"^[A-Za-z0-9][\w.-]*(\[[\w,. -]+\])?\s*([<>=!~][^;@/\\]*)?(;.*)?$")
+_CLOSED = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+_LIMITS = [*_CLOSED, "--pids-limit", "128", "--memory", "768m", "--memory-swap", "768m", "--cpus", "1.5"]
+_NODE_LIMITS = [*_CLOSED, "--pids-limit", "512", "--memory", "1800m", "--memory-swap", "1800m", "--cpus", "4"]
+
+
+@dataclass
+class Plan:
+    kind: str  # web, script or none
+    command: list[str] = field(default_factory=list)
+    entry: str = ""
+    extra: list[str] = field(default_factory=list)
+    node: bool = False
+    folder: str = ""  # where package.json is, inside the project
+
+
+@dataclass
+class Launch:
+    """What happened when the project was started."""
+
+    plan: Plan
+    started: bool
+    step: str  # install, start or run
+    log: str = ""
+
+
+def _docker(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["docker", *args], capture_output=True, text=True, errors="replace",
+            timeout=timeout, check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ScanError("Docker is not installed.") from exc
+
+
+def _sources(project: Path) -> list[Path]:
+    files = [
+        path for path in project.rglob("*.py")
+        if not _SKIP & set(path.relative_to(project).parts[:-1])
+    ]
+    return sorted(files, key=lambda p: (len(p.parts), p.name not in {"app.py", "main.py"}, str(p)))
+
+
+def make_plan(project: Path) -> Plan:
+    """Decide how to start it, only from names and text. Nothing is imported."""
+
+    python = _python_plan(project)
+    if python.kind == "web":
+        return python
+    node = node_plan(project)
+    return node if node.kind != "none" else python
+
+
+def _python_plan(project: Path) -> Plan:
+    files = _sources(project)
+    for path in files[:300]:
+        text = path.read_text("utf-8", errors="replace")
+        factory = _FACTORY.search(text)
+        found = factory if factory and "Flask(" in text else _WEB.search(text)
+        if not found:
+            continue
+        relative = path.relative_to(project)
+        module = ".".join(relative.with_suffix("").parts).removesuffix(".__init__")
+        if not re.fullmatch(r"[\w.]+", module):
+            continue
+        target = f"{module}:{found[1]}"
+        if found is factory or found[2] == "Flask":
+            command = ["python", "-m", "flask", "--app", target, "run", "--host", "127.0.0.1", "--port", "8000"]
+            return Plan("web", command, str(relative))
+        command = ["python", "-m", "uvicorn", target, "--host", "127.0.0.1", "--port", "8000"]
+        return Plan("web", command, str(relative), ["uvicorn"])
+    if (project / "manage.py").is_file():
+        return Plan("web", ["python", "manage.py", "runserver", "127.0.0.1:8000", "--noreload"], "manage.py")
+    for name in ("main.py", "app.py", "run.py"):
+        if (project / name).is_file():
+            return Plan("script", ["python", name], name)
+    return Plan("none")
+
+
+def node_plan(project: Path) -> Plan:
+    """Next.js, Vite, or a server that starts with "node file.js". The nearest to the top wins."""
+
+    listed = [
+        p for p in project.rglob("package.json")
+        if not _SKIP & set(p.relative_to(project).parts[:-1]) and len(p.relative_to(project).parts) <= 4
+    ]
+    for path in sorted(listed, key=lambda p: (len(p.parts), str(p)))[:40]:
+        data = _package(path)
+        names = {**_table(data, "dependencies"), **_table(data, "devDependencies")}
+        folder = path.parent.relative_to(project).as_posix()
+        if not re.fullmatch(r"[\w./-]+", folder):
+            continue
+        tools = "node_modules/.bin"
+        start = str(_table(data, "scripts").get("start", ""))
+        server = re.fullmatch(r"(?:NODE_ENV=\w+ )?node ([\w./-]+)", start)
+        if "next" in names:
+            # From version 16 on, Next.js builds with Turbopack, which cannot use our empty fonts.
+            old = re.match(r"\D*(\d+)", str(names["next"]))
+            webpack = "" if old and int(old[1]) < 16 else " --webpack"
+            run = f"{tools}/next build{webpack} && exec {tools}/next start -H 127.0.0.1 -p 8000"
+        elif "vite" in names:
+            run = f"{tools}/vite build --outDir /tmp/dist && exec {tools}/vite preview --outDir /tmp/dist --host 127.0.0.1 --port 8000 --strictPort"
+        elif server:
+            run = f"exec node {server[1]}"
+        else:
+            continue
+        return Plan("web", ["sh", "-c", run], str(path.relative_to(project)), node=True, folder=folder)
+    return Plan("none")
+
+
+def _package(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _table(data: dict, name: str) -> dict:
+    return data[name] if isinstance(data.get(name), dict) else {}
+
+
+_VERSION = re.compile(r"(npm:(@[\w.-]+/)?[\w.-]+@)?[\w.*+ |<>=~^-]*")
+_PACKAGE = re.compile(r"(@[\w.~-]+/)?[\w.~-]+")
+
+
+def clean_package(path: Path) -> tuple[dict, list[str], str]:
+    """What npm is allowed to see: names and versions. No links, folders or scripts.
+
+    Returns the new package.json, what was refused, and the lock file when all of it is from npm.
+    """
+
+    data, clean, refused = _package(path), {"name": "project", "version": "0.0.0", "private": True}, []
+    for name in ("dependencies", "devDependencies", "optionalDependencies"):
+        for package, version in _table(data, name).items():
+            if _PACKAGE.fullmatch(package) and isinstance(version, str) and _VERSION.fullmatch(version):
+                clean.setdefault(name, {})[package] = version
+            else:
+                refused.append(package[:80])
+    lock = path.with_name("package-lock.json")
+    text = lock.read_text("utf-8", errors="replace") if lock.is_file() and not refused else ""
+    rows = _table(_package(lock), "packages") if text else {}
+    safe = rows and all(
+        isinstance(row, dict) and not row.get("link")
+        and (not place or str(row.get("resolved", "https://registry.npmjs.org/")).startswith("https://registry.npmjs.org/"))
+        for place, row in rows.items()
+    )
+    return clean, refused, text if safe else ""
+
+
+def requirements(project: Path) -> tuple[list[str], list[str]]:
+    """Return the packages to install, and the lines refused because they are not plain."""
+
+    lines: list[str] = []
+    listed = project / "requirements.txt"
+    if listed.is_file():
+        lines = listed.read_text("utf-8", errors="replace").splitlines()
+    elif (project / "pyproject.toml").is_file():
+        try:
+            data = tomllib.loads((project / "pyproject.toml").read_text("utf-8", errors="replace"))
+            lines = [str(x) for x in data.get("project", {}).get("dependencies", [])]
+        except (tomllib.TOMLDecodeError, AttributeError, TypeError):
+            lines = []
+    wanted, refused = [], []
+    for line in lines[: MAX_REQUIREMENTS * 3]:
+        text = re.sub(r"(^|\s)#.*$", "", line).strip()
+        if text:
+            (wanted if _PLAIN.match(text) else refused).append(text)
+    return wanted[:MAX_REQUIREMENTS], refused
+
+
+class Running:
+    """One project, installed and started. Use it with ``with``: it always cleans up."""
+
+    def __init__(self, project: Path, hidden: set[str]) -> None:
+        self._project, self._hidden = project, hidden
+        self._name = f"jungle-{rnd.token_hex(6)}"
+        self.launch: Launch | None = None
+        self.launch_node = False
+
+    def __enter__(self) -> "Running":
+        _docker("volume", "create", self._name)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        for name in (f"{self._name}-get", self._name):
+            _docker("rm", "-f", name)
+        _docker("volume", "rm", "-f", self._name)
+
+    def start(self) -> Launch:
+        if self.launch is None:
+            self.launch = self._start()
+            self.launch.log = mask(self.launch.log, self._hidden)[-6000:]
+        return self.launch
+
+    def _start(self) -> Launch:
+        plan = make_plan(self._project)
+        self.launch_node = plan.node
+        if plan.kind == "none":
+            return Launch(plan, False, "start")
+        if plan.node:
+            clean, refused, lock = clean_package(self._project / plan.entry)
+            failed = self._install_node(plan, clean, lock)
+            if failed:
+                return Launch(plan, False, "install", failed)
+            return self._note(self._run(plan), refused)
+        wanted, refused = requirements(self._project)
+        packages = [*wanted, *plan.extra]
+        if packages:
+            failed = self._install(packages)
+            if failed:
+                return Launch(plan, False, "install", failed)
+        return self._note(self._run(plan), refused)
+
+    @staticmethod
+    def _note(launch: Launch, refused: list[str]) -> Launch:
+        if refused and not launch.started:
+            launch.log += "\nNot installed, because only plain package names are allowed: " + ", ".join(refused[:5])
+        return launch
+
+    def _install(self, packages: list[str]) -> str:
+        try:
+            done = _docker(
+                "run", "--rm", "--name", f"{self._name}-get", "--read-only", "--tmpfs", "/tmp:size=512m",
+                *_LIMITS, "-v", f"{self._name}:/deps", IMAGE,
+                "pip", "install", "--no-cache-dir", "--only-binary=:all:", "--no-input", "-q",
+                "--index-url", "https://pypi.org/simple", "--target", "/deps", "--", *packages,
+                timeout=INSTALL_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return f"ERROR: installing took more than {INSTALL_SECONDS} seconds."
+        if done.returncode in {125, 127}:
+            raise ScanError("The container for running projects is not ready.")
+        return "" if done.returncode == 0 else (done.stderr or done.stdout)
+
+    def _install_node(self, plan: Plan, clean: dict, lock: str) -> str:
+        options = "--ignore-scripts --no-audit --no-fund --loglevel=error --registry=https://registry.npmjs.org/"
+        script = (
+            'mkdir -p "/work/$1" && cp /in/* "/work/$1/" && cd "/work/$1" && '
+            f"{{ [ -f package-lock.json ] && npm ci {options} || npm install --legacy-peer-deps {options}; }}; "
+            "code=$?; chmod -R a+rwX /work; exit $code"
+        )
+        with tempfile.TemporaryDirectory(prefix="jungle-npm-") as folder:
+            Path(folder).chmod(0o755)
+            (Path(folder) / "package.json").write_text(json.dumps(clean), "utf-8")
+            if lock:
+                (Path(folder) / "package-lock.json").write_text(lock, "utf-8")
+            try:
+                done = _docker(
+                    "run", "--rm", "--name", f"{self._name}-get", "--read-only", "--tmpfs", "/tmp:size=512m",
+                    *_NODE_LIMITS, "-e", "HOME=/tmp", "-v", f"{self._name}:/work", "-v", f"{folder}:/in:ro",
+                    NODE_IMAGE, "sh", "-c", script, "npm", plan.folder, timeout=INSTALL_SECONDS,
+                )
+            except subprocess.TimeoutExpired:
+                return f"ERROR: installing took more than {INSTALL_SECONDS} seconds."
+        if done.returncode in {125, 127}:
+            raise ScanError("The container for running projects is not ready.")
+        return "" if done.returncode == 0 else (done.stderr or done.stdout)
+
+    def _run(self, plan: Plan) -> Launch:
+        where = [
+            "--tmpfs", "/tmp:size=64m", "--tmpfs", "/work:size=160m,mode=1777", *_LIMITS,
+            "-e", "PYTHONPATH=/deps:/work", "-v", f"{self._name}:/deps:ro",
+        ]
+        if plan.node:
+            where = [
+                "--tmpfs", "/tmp:size=256m,mode=1777", *_NODE_LIMITS, "-v", f"{self._name}:/work",
+                "-v", f"{FONTS}:/opt/fonts.js:ro",
+                "-e", "NEXT_FONT_GOOGLE_MOCKED_RESPONSES=/opt/fonts.js", "-e", "NEXT_TELEMETRY_DISABLED=1", "-e", "CI=1", "-e", "HOST=127.0.0.1",
+            ]
+        # What we installed stays: a node_modules that came inside the project is not used.
+        inside = (
+            'tar -C /src --exclude=node_modules --exclude=package-lock.json -cf - . | tar -C /work --no-same-owner -xf - 2>/dev/null; '
+            'cd "/work/$0" && exec "$@"'
+        ) if plan.node else 'cp -r /src/. /work/ && cd /work && exec "$@"'
+        done = _docker(
+            "run", "-d", "--name", self._name, "--network", "none", "--read-only",
+            "--user", "65534:65534", *where, "-e", "HOME=/tmp", "-e", "PORT=8000",
+            "-v", f"{self._project.resolve()}:/src:ro",
+            NODE_IMAGE if plan.node else IMAGE, "sh", "-c", inside, plan.folder or "run", *plan.command,
+        )
+        if done.returncode != 0:
+            raise ScanError("The container could not be started.")
+        limit = BUILD_SECONDS if plan.node else START_SECONDS if plan.kind == "web" else SCRIPT_SECONDS
+        end = time.monotonic() + limit
+        while time.monotonic() < end:
+            state = _docker("inspect", "-f", "{{.State.Running}} {{.State.ExitCode}}", self._name).stdout.split()
+            if state[:1] == ["false"]:
+                return Launch(plan, plan.kind == "script" and state[1] == "0", "run", self._log())
+            if plan.kind == "web" and self._answers():
+                return Launch(plan, True, "run", self._log())
+            time.sleep(0.7)
+        # A script that is still working after a while did start. A web page that never answers did not.
+        log = self._log()
+        if plan.kind == "web":
+            log += f"\nERROR: nothing answered on port 8000 after {limit} seconds."
+        return Launch(plan, plan.kind == "script", "run", log)
+
+    def _answers(self) -> bool:
+        check = ["python", "-c", "import socket;socket.create_connection(('127.0.0.1',8000),1).close()"]
+        if self.launch_node:
+            check = ["node", "-e", "require('net').connect(8000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+        return _docker("exec", self._name, *check).returncode == 0
+
+    def _log(self) -> str:
+        done = _docker("logs", "--tail", "200", self._name)
+        return done.stdout + done.stderr
+
+    def probe(self, hints: list[str]) -> dict:
+        """Send the probe into the app's own network, where nothing else exists."""
+
+        try:
+            done = _docker(
+                "run", "--rm", "--network", f"container:{self._name}", "--read-only",
+                "--user", "65534:65534", *_LIMITS, IMAGE, "python", "/opt/probe.py",
+                json.dumps(hints[:40]), timeout=240,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ScanError("The outside test ran out of time.") from exc
+        try:
+            return json.loads(done.stdout)
+        except json.JSONDecodeError as exc:
+            raise ScanError("The outside test did not finish.") from exc
+
+
+    def knife(self, script: str, *args: str) -> str:
+        """Run a tool from the outside box in the app's own network. It writes /tmp/o.json."""
+
+        try:
+            done = _docker(
+                "run", "--rm", "--network", f"container:{self._name}", "--read-only", "--tmpfs", "/tmp:size=128m",
+                "--user", "65534:65534", *_LIMITS, OUTSIDE_IMAGE,
+                "sh", "-c", script + " >/dev/null 2>&1; cat /tmp/o.json", "knife", *args, timeout=240,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ScanError("The outside test ran out of time.") from exc
+        if done.returncode != 0:
+            raise ScanError("The outside test did not finish.")
+        return done.stdout
+
+
+# Pages with these names are for the owner. If a stranger gets one, somebody should look.
+_FOR_OWNER = re.compile(
+    r"(?i)/(admin\w*|backups?|config\w*|console|database|db|debug|dump|env|errors?|internal|logs?|panel|phpinfo|private|secret|server-status|staff|tmp|temp)/?$"
+)
+
+
+def find_pages(running: Running, hidden: set[str]) -> tuple[list[str], list[Finding]]:
+    """Feroxbuster knocks on common names. Return every page there is, and the ones that look private."""
+
+    out = running.knife(
+        'feroxbuster -u "$1" -w /opt/words.txt --silent --no-state --json -o /tmp/o.json -t 10 -d 1', URL
+    )
+    pages, found = [], []
+    for line in out.splitlines():
+        row = json.loads(line)
+        if row.get("type") != "response" or row["status"] == 404:
+            continue
+        path = mask(str(row["path"]), hidden)[:200]
+        pages.append(path)
+        if row["status"] == 200 and _FOR_OWNER.search(path):
+            found.append(Finding(
+                id="", goal="pages", tool="Feroxbuster", rule="private-page", file=path, line=1, fact=True,
+                title=f"{path} answers to anyone, and its name looks private", tool_severity="low",
+                fix="Check that this page asks for a login before it shows anything.",
+            ))
+    return pages, found
+
+
+_WAPITI_LEVEL = {0: "low", 1: "low", 2: "medium", 3: "high", 4: "critical"}
+_OUR_BOX = {"Unencrypted Channels", "HTTP Strict Transport Security (HSTS)", "TLS/SSL misconfigurations"}
+
+
+def wapiti(running: Running, pages: list[str], hidden: set[str]) -> list[Finding]:
+    """Wapiti walks the app and tries its forms. Our box has no HTTPS, so it is not asked about that."""
+
+    starts = [URL + page for page in dict.fromkeys(pages) if page.startswith("/") and not page.startswith("//")][:30]
+    out = running.knife(
+        'u="$1"; shift; for p in "$@"; do set -- "$@" -s "$p"; shift; done; '
+        'wapiti -u "$u/" "$@" -m common,-ssl,-ssrf --flush-session --no-bugreport '
+        "--max-scan-time 120 --max-attack-time 40 -f json -o /tmp/o.json", URL, *starts,
+    )
+    data = json.loads(out)
+    found = []
+    for part in ("vulnerabilities", "anomalies"):
+        for name, rows in data.get(part, {}).items():
+            fix = str((data.get("classifications", {}).get(name) or {}).get("sol", ""))
+            for row in rows if name not in _OUR_BOX else []:
+                field_name = f" (in '{row['parameter']}')" if row.get("parameter") else ""
+                found.append(Finding(
+                    id="", goal="wapiti", tool="Wapiti", rule=re.sub(r"\W+", "-", name.lower()).strip("-"),
+                    title=mask(f"{name}{field_name}: {row['info']}", hidden)[:400], line=1, fact=True,
+                    file=mask(str(row["path"]), hidden)[:200], fix=fix[:500],
+                    # An anomaly is a page that broke, not a way in.
+                    tool_severity="medium" if part == "anomalies" else _WAPITI_LEVEL.get(row.get("level"), "medium"),
+                ))
+    return found
+
+
+def routes(project: Path) -> list[str]:
+    """Addresses written in the code, so the probe knows where to knock."""
+
+    found: list[str] = []
+    for path in _sources(project)[:300]:
+        text = path.read_text("utf-8", errors="replace")
+        for route in re.findall(r"""@\w+\.(?:route|get)\(\s*["'](/[^"'<{]*)["']""", text):
+            names = re.findall(r"""request\.args(?:\.get\(|\[)\s*["'](\w+)["']""", text)
+            query = "&".join(f"{n}=1" for n in dict.fromkeys(names[:4]))
+            found.append(f"{route}?{query}" if query else route)
+    return list(dict.fromkeys([*found, *_node_routes(project)]))
+
+
+def _node_routes(project: Path) -> list[str]:
+    """Next.js names its pages with folders. Express writes them in the code."""
+
+    found: list[str] = []
+    files = [p for p in project.rglob("*") if p.suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs"}]
+    for path in sorted(p for p in files if not _SKIP & set(p.relative_to(project).parts))[:600]:
+        parts = path.relative_to(project).with_suffix("").as_posix()
+        page = re.search(r"(?:^|/)app/(.*/)?(?:page|route)$", parts)
+        old = re.search(r"(?:^|/)pages/(.+)$", parts)
+        if page:
+            parts = [x for x in (page[1] or "").split("/") if x and not x.startswith(("(", "@"))]
+            found.append("/" + "/".join(parts))
+        elif old and not old[1].startswith("_"):
+            found.append("/" + re.sub(r"(^|/)index$", "", old[1]))
+        else:
+            text = path.read_text("utf-8", errors="replace")[:200_000]
+            found += re.findall(r"""\b(?:app|router|server)\.get\(\s*["'`](/[\w./-]*)["'`]""", text)
+    return [r for r in dict.fromkeys(found) if re.fullmatch(r"/[\w./-]*", r)][:40]
+
+
+def crash_finding(launch: Launch, project: Path) -> Finding:
+    """Point at the line of the project where the start failed."""
+
+    lines = [line for line in launch.log.splitlines() if line.strip()]
+    errors = [n for n, l in enumerate(lines) if re.match(r"^\W*((\w+\.)*\w*(Error|Exception|NotFound|Exit)\b|ERROR)", l)]
+    # Python tells the cause at the end, and Node at the start.
+    at = (errors[0] if launch.plan.node else errors[-1]) if errors else len(lines) - 1
+    last = lines[at].strip() if lines else "It stopped without a message."
+    if last.endswith(":") and at + 1 < len(lines):
+        last += " " + lines[at + 1].strip()
+    file, line = launch.plan.entry, 1
+    if launch.step == "install":
+        file = launch.plan.entry if launch.plan.node else (
+            "requirements.txt" if (project / "requirements.txt").is_file() else "pyproject.toml"
+        )
+        last = next((lines[n].strip() for n in errors if "No matching" in lines[n] or "Could not" in lines[n]), last)
+        if launch.plan.node:
+            last = next((l.strip() for l in lines if re.match(r"npm error (?!code)\w", l)), last)
+    family = "E404" in launch.log and any(
+        f"'{name}@" in launch.log for name in (_package(p).get("name") for p in project.rglob("package.json")) if name
+    )
+    for name, number in re.findall(r'File "/work/([^"]+)", line (\d+)', launch.log):
+        if (project / name).is_file():
+            file, line = name, int(number)
+    if launch.plan.node and launch.step != "install":
+        for name, number in re.findall(r"(?:/work/|\./|^)((?:[\w@()\[\]-]+/)*[\w.\[\]-]+\.[jt]sx?):(\d+)", launch.log, re.M):
+            for path in (name, f"{launch.plan.folder}/{name}"):
+                if "node_modules" not in path and (project / path).is_file():
+                    file, line = path.removeprefix("./"), int(number)
+    closed = re.search(r"gaierror|EAI_AGAIN|ENOTFOUND|fonts\.g(?:oogleapis|static)|Failed to fetch|name resolution|Name or service not known|Network is unreachable", launch.log)
+    outside = re.search(r"EROFS|(?:ENOENT|EACCES)[^\n]*(?:mkdir|open) '/(?!work)|Read-only file system", launch.log)
+    missing = re.match(r"KeyError: '([A-Z][A-Z0-9_]+)'", last)
+    advice = (
+        "It uses another package of this same repo, and for now we only install one package at a time." if family
+        else "It needs the internet to start, and our closed box has none. It may start fine on your computer." if closed
+        else f"It needs the setting {missing[1]}, which we do not have. Write it in the README, and fail with a clear message." if missing
+        else "It writes outside its own folder, and our closed box does not allow that. Read the folder from a setting." if outside
+        else ""
+    )
+    return Finding(
+        fix=advice, id="runs-1", tool="Docker", rule=f"{launch.step}-failed", title=last[:200], file=file,
+        line=line,
+        tool_severity="low" if closed or family else "medium" if missing or outside else "high", evidence=launch.log,
+    )
+
+
+def outside_findings(report: dict, hidden: set[str]) -> list[Finding]:
+    found = [
+        Finding(
+            id=f"outside-{n}", tool="probe", rule=str(row["rule"])[:60], title=str(row["title"])[:200],
+            file=mask(str(row["path"]), hidden)[:200], line=1, tool_severity=row["severity"],
+            evidence=mask(str(row["evidence"]), hidden)[:4000],
+            fix="It may only need the internet or a database, which our closed box does not have."
+            if row["rule"] in {"crash", "no-answer"} else "",
+        )
+        for n, row in enumerate(report.get("findings", [])[:40], 1)
+    ]
+    load = report.get("load") or {}
+    if load.get("failed"):
+        found.append(Finding(
+            id="outside-load", tool="probe", rule="falls-under-load",
+            title=f"{load['failed']} of {load['requests']} quick visits failed", file="/", line=1,
+            tool_severity="medium", evidence=json.dumps(load),
+        ))
+    return found

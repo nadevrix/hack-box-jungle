@@ -1,0 +1,158 @@
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from check_audit.engine import Minds, audit
+from check_audit.launch import (
+    IMAGE, Launch, Plan, clean_package, crash_finding, find_pages, make_plan, requirements, routes, wapiti,
+)
+from check_audit.models import Review
+from check_audit.scanners import run_docker
+
+
+def write(root, **files):
+    root.mkdir(exist_ok=True)
+    for name, text in files.items():
+        (root / name.replace("_txt", ".txt").replace("_py", ".py").replace("_toml", ".toml")).write_text(text)
+    return root
+
+
+def test_finds_how_to_start(tmp_path):
+    flask = write(tmp_path / "a", app_py="from flask import Flask\napp = Flask(__name__)\n")
+    assert make_plan(flask).command[3:5] == ["--app", "app:app"]
+    fast = write(tmp_path / "b", server_py="api = FastAPI()\n")
+    assert make_plan(fast).command[3] == "server:api" and make_plan(fast).extra == ["uvicorn"]
+    made = write(tmp_path / "e", __init___py="def create_app():\n    app = Flask(__name__)\n    return app\n")
+    made.rename(tmp_path / "shop")
+    (tmp_path / "whole").mkdir()
+    (tmp_path / "shop").rename(tmp_path / "whole" / "shop")
+    assert make_plan(tmp_path / "whole").command[4] == "shop:create_app"
+    assert make_plan(write(tmp_path / "c", main_py="print(1)\n")).kind == "script"
+    assert make_plan(write(tmp_path / "d", util_py="x = 1\n")).kind == "none"
+
+
+def test_only_plain_packages_are_installed(tmp_path):
+    root = write(tmp_path / "a", requirements_txt=(
+        "flask==3.0  # web\nuvicorn[standard]>=0.30\n-e .\n--index-url http://evil\n"
+        "git+https://evil/x\nx @ https://evil/x.whl\n../../etc\n"
+    ))
+    wanted, refused = requirements(root)
+    assert wanted == ["flask==3.0", "uvicorn[standard]>=0.30"] and len(refused) == 5
+
+
+def test_crash_points_at_the_project_not_at_a_library(tmp_path):
+    root = write(tmp_path / "a", app_py="import os\n\nKEY = os.environ['K']\n")
+    log = (
+        'Traceback (most recent call last):\n  File "/deps/flask/cli.py", line 9, in x\n'
+        '  File "/work/app.py", line 3, in <module>\n  File "<frozen os>", line 6, in y\nKeyError: \'K\'\n'
+    )
+    found = crash_finding(Launch(Plan("web", entry="app.py"), False, "run", log), root)
+    assert (found.file, found.line, found.title) == ("app.py", 3, "KeyError: 'K'")
+
+
+def docker_ready():
+    return shutil.which("docker") and subprocess.run(
+        ["docker", "image", "inspect", IMAGE], capture_output=True, check=False
+    ).returncode == 0
+
+
+needs_docker = pytest.mark.skipif(not docker_ready(), reason="run docker/build.sh first")
+
+
+shrug = Minds(judge=lambda finding, project, hidden: Review(
+    verdict="false_alarm", severity="low", reason="r", reviewed_by="test"
+))
+
+
+@needs_docker
+def test_a_project_that_does_not_start_never_passes(tmp_path):
+    root = write(tmp_path / "a", main_py="import not_a_real_package_here\n")
+    runs, outside = audit(str(root), ["start", "errors"], shrug, run=run_docker).results
+    assert runs.outcome == "review" and "not_a_real_package_here" in runs.items[0].finding.title
+    assert outside.outcome == "not_needed"
+
+
+@needs_docker
+def test_the_project_has_no_network_and_cannot_write_to_its_source(tmp_path):
+    root = write(tmp_path / "a", main_py=(
+        "import pathlib, socket\n"
+        "try:\n    socket.create_connection(('1.1.1.1', 443), 3)\n    raise SystemExit('NETWORK')\n"
+        "except OSError:\n    pass\n"
+        "try:\n    pathlib.Path('/src/x').write_text('x')\n    raise SystemExit('WROTE')\n"
+        "except OSError:\n    pass\n"
+    ))
+    assert audit(str(root), ["start"], shrug, run=run_docker).results[0].outcome == "pass"
+    left = subprocess.run(
+        ["docker", "ps", "-aq", "--filter", "name=jungle-"], capture_output=True, text=True, check=False
+    )
+    assert left.stdout == ""
+
+
+class Canned:
+    """Plays the outside box: gives back what the tool would have written."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def knife(self, *_):
+        return self.text
+
+
+def test_pages_that_nobody_links_are_found():
+    rows = [("/search", 200), ("/admin", 200), ("/backup", 403), ("/price", 500)]
+    text = "\n".join(json.dumps({"type": "response", "path": p, "status": s}) for p, s in rows)
+    pages, found = find_pages(Canned(text), set())
+    assert pages == [p for p, _ in rows] and [f.file for f in found] == ["/admin"]
+
+
+def test_wapiti_keeps_its_own_levels_and_not_our_missing_https():
+    row = {"path": "/a", "parameter": "q", "info": "seen", "level": 4}
+    text = json.dumps({
+        "vulnerabilities": {"Command execution": [row], "Unencrypted Channels": [row]},
+        "anomalies": {"Internal Server Error": [{**row, "level": 3}]},
+        "classifications": {"Command execution": {"sol": "Do not build commands from text."}},
+    })
+    found = wapiti(Canned(text), [], set())
+    assert [(f.rule, f.tool_severity) for f in found] == [("command-execution", "critical"), ("internal-server-error", "medium")]
+    assert found[0].fix.startswith("Do not build")
+
+
+def test_finds_how_to_start_javascript(tmp_path):
+    def project(name, **data):
+        (tmp_path / name / "web").mkdir(parents=True)
+        (tmp_path / name / "web" / "package.json").write_text(json.dumps(data))
+        return make_plan(tmp_path / name)
+
+    vite = project("a", devDependencies={"vite": "^8.0.0"})
+    assert vite.node and vite.folder == "web" and "vite build" in vite.command[-1]
+    assert "next start" in project("b", dependencies={"next": "16.0.0"}).command[-1]
+    assert project("c", scripts={"start": "node server.js"}).command[-1] == "exec node server.js"
+    assert project("d", scripts={"start": "node a.js; curl evil"}).kind == "none"
+
+
+def test_npm_sees_only_plain_versions(tmp_path):
+    listed = tmp_path / "package.json"
+    listed.write_text(json.dumps({
+        "scripts": {"postinstall": "evil"},
+        "dependencies": {"react": "^19.0.0", "a": "git+https://evil/x", "b": "file:../..", "c": "http://127.0.0.1/x", "d": "user/repo"},
+    }))
+    (tmp_path / "package-lock.json").write_text(json.dumps({"packages": {"": {}}}))
+    clean, refused, lock = clean_package(listed)
+    assert clean["dependencies"] == {"react": "^19.0.0"} and refused == ["a", "b", "c", "d"]
+    assert "scripts" not in clean and lock == ""
+
+
+def test_a_lock_file_that_points_elsewhere_is_not_used(tmp_path):
+    (tmp_path / "package.json").write_text('{"dependencies": {"react": "19.0.0"}}')
+    for address, kept in (("https://registry.npmjs.org/react/-/react-19.0.0.tgz", True), ("http://192.168.0.1/x.tgz", False)):
+        (tmp_path / "package-lock.json").write_text(json.dumps({"packages": {"": {}, "node_modules/react": {"resolved": address}}}))
+        assert bool(clean_package(tmp_path / "package.json")[2]) is kept
+
+
+def test_next_pages_are_read_from_the_folders(tmp_path):
+    for name in ("app/page.tsx", "app/(shop)/cart/page.tsx", "app/item/[id]/page.tsx", "app/api/health/route.ts"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("")
+    assert set(routes(tmp_path)) == {"/cart", "/api/health", "/"}
