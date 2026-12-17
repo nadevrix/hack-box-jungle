@@ -37,6 +37,7 @@ BUILD_SECONDS = 360  # a JavaScript project is built before it starts
 SCRIPT_SECONDS = 20
 DISK_SECONDS = 15  # how often we look at the size of what a JavaScript project wrote
 MAX_DISK_MB = 3000
+MIN_FREE_MB = 3000  # of the disk of this computer: below it, a project that still writes is stopped
 TOO_BIG = "This project is too big for our closed box."
 MAX_REQUIREMENTS = 200
 _SKIP = {"tests", "test", "docs", "examples", "node_modules", ".venv", "venv"}
@@ -300,6 +301,7 @@ class Running:
         self._cannot = ""  # why our side could not even try
         self._closed = threading.Event()
         self._too_big = False
+        self._watcher: threading.Thread | None = None
 
     def __enter__(self) -> "Running":
         return self  # nothing is made until somebody asks to start it
@@ -307,40 +309,64 @@ class Running:
     def __exit__(self, *_: object) -> None:
         self._closed.set()
         try:
-            for name in (f"{self._name}-get", f"{self._name}-see", self._name):
+            for name in (f"{self._name}-get", f"{self._name}-see", f"{self._name}-size", self._name):
                 _docker("rm", "-f", name)
-            _docker("volume", "rm", "-f", self._name)
+            if self._watcher:
+                self._watcher.join(90)  # so that it cannot start one more container on a volume we remove
+                _docker("rm", "-f", f"{self._name}-size")
+            if _docker("volume", "rm", "-f", self._name).returncode != 0:
+                log.warning("The volume %s was not removed. The next start removes it.", self._name)
         except ScanError:
-            log.warning("Could not remove what %s left in Docker", self._name)
+            log.warning("Could not remove what %s left in Docker. The next start removes it.", self._name)
+
+    def _measure(self) -> tuple[int, int] | None:
+        """Megabytes that the project wrote, and megabytes free on the disk under it. None if we cannot tell.
+
+        A container of ours does it, never the project's own: there it could hide a folder from us.
+        The free space is the second look, because a file that is open and already deleted has no name to count.
+        """
+
+        name = f"{self._name}-size"
+        try:
+            done = _docker(
+                "run", "--rm", "--name", name, "--network", "none", "--read-only", "--cap-drop", "ALL",
+                "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--pids-limit", "32", "--memory", "128m",
+                "-v", f"{self._name}:/v:ro", IMAGE, "sh", "-c", "du -sm /v | cut -f1; df -m --output=avail /v | tail -1",
+            )
+        except ScanError:
+            return None
+        finally:
+            try:
+                _docker("rm", "-f", name)  # killing the command does not stop the container
+            except ScanError:
+                pass
+        numbers = done.stdout.split()
+        if done.returncode != 0 or len(numbers) != 2 or not all(n.isdigit() for n in numbers):
+            return None
+        return int(numbers[0]), int(numbers[1])
 
     def _watch_disk(self) -> None:
-        """A JavaScript project builds in a real volume, and Docker cannot cap its size.
+        """A JavaScript project builds in a real volume, and Docker cannot cap its size without root.
 
-        So we measure it while the project runs, and stop the project when it wrote too much.
-        The measuring is done from a container of ours, never from inside the project: there the
-        project could hide folders from us. If we cannot measure, we stop it too.
+        So we measure while the project runs, and stop it when it wrote too much or the disk is nearly
+        full. A measure that fails stops it too, and the stop is repeated until it is true.
         """
 
         while not self._closed.wait(DISK_SECONDS):
-            size: list[str] = []
-            try:
-                done = _docker(
-                    "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
-                    "--security-opt", "no-new-privileges", "--pids-limit", "32", "--memory", "128m",
-                    "-v", f"{self._name}:/v:ro", IMAGE, "du", "-sm", "/v",
-                )
-                size = done.stdout.split() if done.returncode == 0 else []
-            except ScanError:
-                pass
+            seen = self._measure()
             if self._closed.is_set():
-                return  # the volume was removed under our feet: nothing to stop
-            if not size or not size[0].isdigit() or int(size[0]) > MAX_DISK_MB:
-                self._too_big = True
+                return  # the audit ended while we measured: nothing to stop
+            if seen and seen[0] <= MAX_DISK_MB and seen[1] >= MIN_FREE_MB:
+                continue
+            self._too_big = True
+            while not self._closed.wait(2):
                 try:
                     _docker("kill", self._name)
+                    if _docker("inspect", "-f", "{{.State.Running}}", self._name).stdout.strip() != "true":
+                        return
                 except ScanError:
-                    pass
-                return
+                    pass  # Docker is slow: try again
+            return
 
     def start(self) -> Launch:
         if self._cannot:
@@ -455,10 +481,13 @@ class Running:
         if done.returncode != 0:
             raise ScanError("The container could not be started.")
         if plan.node:
-            threading.Thread(target=self._watch_disk, name="jungle-disk", daemon=True).start()
+            self._watcher = threading.Thread(target=self._watch_disk, name="jungle-disk", daemon=True)
+            self._watcher.start()
         limit = BUILD_SECONDS if plan.node else START_SECONDS if plan.kind == "web" else SCRIPT_SECONDS
         end = time.monotonic() + limit
         while time.monotonic() < end:
+            if self._too_big:
+                raise ScanError(TOO_BIG)
             state = _docker("inspect", "-f", "{{.State.Running}} {{.State.ExitCode}}", self._name).stdout.split()
             if state[:1] == ["false"]:
                 return Launch(plan, plan.kind == "script" and state[1] == "0", "run", self._log())
@@ -484,6 +513,8 @@ class Running:
     def probe(self, hints: list[str]) -> dict:
         """Send the probe into the app's own network, where nothing else exists."""
 
+        if self._too_big:
+            raise ScanError(TOO_BIG)
         try:
             done = _docker(
                 "run", "--rm", "--name", f"{self._name}-see", "--network", f"container:{self._name}", "--read-only",
@@ -503,6 +534,8 @@ class Running:
     def knife(self, script: str, *args: str) -> str:
         """Run a tool from the outside box in the app's own network. It writes /tmp/o.json."""
 
+        if self._too_big:
+            raise ScanError(TOO_BIG)
         try:
             done = _docker(
                 "run", "--rm", "--name", f"{self._name}-see", "--network", f"container:{self._name}",
