@@ -82,6 +82,10 @@ Both are removed at the end. Containers share the kernel of the machine, so do n
 - The model gets the warnings, with file names and lines. It does not get the code.
 - Anyone with the link of a report can open it. There is no login yet.
 
+## Use it well
+
+Check projects that are yours, or that you have permission to check. The outside tests run only against our own copy, in a container with no network: there is no way to point them at a live website. `examples/leaky-shop` is broken on purpose, so never deploy it. More in [SECURITY.md](SECURITY.md).
+
 ## Limits
 
 - Git history is not scanned.
@@ -93,3 +97,7 @@ Both are removed at the end. Containers share the kernel of the machine, so do n
 - A clear result means these tools found nothing. It does not mean the project is safe.
 
 More: [Building Blocks Tested](BUILDING_BLOCKS_TESTED.md), [What We Learned](WHAT_WE_LEARNED.md).
+
+## License
+
+The code is MIT. The security tools keep their own licenses: they are not in this repository, and `docker/build.sh` downloads them. The photos and fonts keep theirs too, listed in [credits.txt](src/check_audit/web/credits.txt).
