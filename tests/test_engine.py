@@ -1,18 +1,49 @@
 import random
+import shutil
 import string
+import subprocess
 
 import pytest
 
 from check_audit.catalog import GOALS, files_of, run_goal, useful
-from check_audit.engine import Minds, audit, join_later
+from check_audit import engine
+from check_audit.engine import Minds, join_later
 from check_audit.intake import IntakeError, fetch
 from check_audit.models import CheckResult, Finding, GoalResult, Review, ReviewedFinding
 from check_audit.notebook import pile
 from check_audit.report import to_markdown
-from check_audit.scanners import ScanError, scan_secrets, run_local
+from check_audit.scanners import ScanError, run_docker, run_local, scan_secrets
 
 # Built at run time so that no key-looking text is committed. Opens nothing.
 FAKE_KEY = "".join(random.Random(7).choices(string.ascii_letters + string.digits, k=40))
+
+
+def _runner():
+    """How these tests run Gitleaks and Bandit: the ones on this computer, or the images of docker/build.sh."""
+
+    if shutil.which("gitleaks") and shutil.which("bandit"):
+        return run_local
+    built = shutil.which("docker") and subprocess.run(
+        ["docker", "image", "inspect", "check-tools:0.2.0"], capture_output=True
+    ).returncode == 0
+    return run_docker if built else None
+
+
+RUN = _runner()
+
+
+def audit(source, goals, minds, **more):
+    """The real audit. Without the tools it is skipped with the reason, and never fails for it."""
+
+    if RUN is None:
+        pytest.skip("needs Gitleaks and Bandit on this computer, or run docker/build.sh first")
+    return engine.audit(source, goals, minds, **{"run": RUN, **more})
+
+
+def secrets_of(root):
+    if RUN is None:
+        pytest.skip("needs Gitleaks on this computer, or run docker/build.sh first")
+    return scan_secrets(root, RUN)
 
 
 def judge(verdict, severity="high", reason="r"):
@@ -33,7 +64,9 @@ def project(tmp_path):
 
 
 def bandit(root):
-    return run_goal(GOALS["bandit"], root, files_of(root), run_local) or []
+    if RUN is None:
+        pytest.skip("needs Bandit on this computer, or run docker/build.sh first")
+    return run_goal(GOALS["bandit"], root, files_of(root), RUN) or []
 
 
 def test_repo_cannot_hide_its_own_findings(project, tmp_path):
@@ -43,14 +76,14 @@ def test_repo_cannot_hide_its_own_findings(project, tmp_path):
     (project / "deep").mkdir()
     (project / "deep" / ".semgrepignore").write_text("*\n")
     copy = fetch(str(project), tmp_path / "copy")
-    leaks, hidden = scan_secrets(copy)
+    leaks, hidden = secrets_of(copy)
     assert len(leaks) == 1 and len(hidden) == 1
     assert "B602" in {f.rule for f in bandit(copy)}
     assert not list(copy.rglob(".semgrepignore"))
 
 
 def test_secret_value_never_reaches_the_report(project):
-    _, hidden = scan_secrets(project)
+    _, hidden = secrets_of(project)
     report = audit(str(project), ["gitleaks", "bandit"], judge("real"))
     assert [r.outcome for r in report.results] == ["fail", "fail"]
     assert not any(value in to_markdown("x", report.results) for value in hidden)

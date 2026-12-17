@@ -302,7 +302,7 @@ class Running:
         self._cannot = ""  # why our side could not even try
         self._closed = threading.Event()
         self._too_big = False
-        self._watcher: threading.Thread | None = None
+        self._watchers: list[threading.Thread] = []
         self._disk: str | None = None  # where Docker keeps its volumes
 
     def __enter__(self) -> "Running":
@@ -324,8 +324,8 @@ class Running:
         # The project first, while the watcher still looks at it.
         left = [name for name in (self._name, f"{self._name}-get", f"{self._name}-see") if not gone("rm", "-f", name)]
         self._closed.set()
-        if self._watcher:
-            self._watcher.join(90)  # so that it cannot start one more container on a volume we remove
+        for watcher in self._watchers:
+            watcher.join(90)  # so that it cannot start one more container on a volume we remove
         gone("rm", "-f", f"{self._name}-size")
         if not gone("volume", "rm", "-f", self._name):
             left.append("its volume")
@@ -333,18 +333,21 @@ class Running:
             log.warning("Not removed from Docker: %s. The next start removes them.", ", ".join(left))
 
     def _free_mb(self) -> int | None:
-        """Megabytes free on the disk where Docker keeps its volumes. Asked from here: it costs nothing."""
+        """Megabytes free on the disk where Docker keeps its volumes, asked from here. None if we cannot tell."""
 
         try:
             if self._disk is None:
-                self._disk = _docker("info", "-f", "{{.DockerRootDir}}").stdout.strip() or "/"
+                told = _docker("info", "-f", "{{.DockerRootDir}}")
+                if told.returncode != 0 or not told.stdout.strip().startswith("/"):
+                    return None
+                self._disk = told.stdout.strip()
             usage = os.statvfs(self._disk)
             return usage.f_bavail * usage.f_frsize // 2**20
         except (ScanError, OSError):
             return None
 
-    def _measure(self) -> int | None:
-        """Megabytes that the project wrote. None if we cannot tell.
+    def _measure(self) -> tuple[int, int] | None:
+        """Megabytes that the project wrote, and megabytes free on that disk. None if we cannot tell.
 
         A container of ours does it, never the project's own: there it could hide a folder from us.
         """
@@ -354,7 +357,7 @@ class Running:
             done = _docker(
                 "run", "--rm", "--name", name, "--network", "none", "--read-only", "--cap-drop", "ALL",
                 "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--pids-limit", "32", "--memory", "128m",
-                "-v", f"{self._name}:/v:ro", IMAGE, "du", "-sm", "/v", timeout=45,
+                "-v", f"{self._name}:/v:ro", IMAGE, "sh", "-c", "df -m --output=avail /v | tail -1; du -sm /v | cut -f1", timeout=45,
             )
         except (ScanError, OSError, subprocess.TimeoutExpired):
             return None  # a tree made to be slow to count is too big as well
@@ -363,46 +366,49 @@ class Running:
                 _docker("rm", "-f", name)  # killing the command does not stop the container
             except (ScanError, OSError):
                 pass
-        size = done.stdout.split()
-        return int(size[0]) if done.returncode == 0 and size and size[0].isdigit() else None
+        numbers = done.stdout.split()
+        if done.returncode != 0 or len(numbers) != 2 or not all(n.isdigit() for n in numbers):
+            return None
+        return int(numbers[1]), int(numbers[0])
 
-    def _watch_disk(self) -> None:
-        """A JavaScript project installs and builds in a real volume, and Docker cannot cap its size without root.
+    def _watch_free(self) -> None:
+        """Every two seconds: is the disk of this computer nearly full? It also sees a file that is open and already deleted."""
 
-        So we look while it works. Every two seconds at the free space of the disk, which also sees a file
-        that is open and already deleted. Every fifteen at what the project wrote. Too much, or a measure
-        that fails, stops the project.
-        """
-
-        counted = time.monotonic()
         while not self._closed.wait(2):
             free = self._free_mb()
-            fine = free is None or free >= MIN_FREE_MB
-            if fine and time.monotonic() - counted >= DISK_SECONDS:
-                size = self._measure()
-                counted = time.monotonic()
-                if self._closed.is_set():
-                    return  # the audit ended while we measured: nothing to stop
-                fine = size is not None and size <= MAX_DISK_MB
-            if not fine:
-                self._too_big = True
-                self._stop_project()
-                return
+            if free is None:
+                return  # this computer cannot tell from here: the other watcher asks from its container
+            if free < MIN_FREE_MB:
+                return self._stop_project()
+
+    def _watch_size(self) -> None:
+        """Every fifteen seconds: how much did the project write? A measure that fails stops it too.
+
+        A JavaScript project installs and builds in a real volume, and Docker cannot cap its size without
+        root. So we look while it works, in two threads, so that a slow count never holds the quick look.
+        """
+
+        while not self._closed.wait(DISK_SECONDS):
+            seen = self._measure()
+            if self._closed.is_set():
+                return  # the audit ended while we measured: nothing to stop
+            if seen is None or seen[0] > MAX_DISK_MB or seen[1] < MIN_FREE_MB:
+                return self._stop_project()
 
     def _stop_project(self) -> None:
-        """Not done until Docker says that the project is stopped, in the install and in the run."""
+        """Stop the install and the run, and go on stopping until the audit ends.
 
+        Going on closes the gap in which a container could start just after we looked.
+        """
+
+        self._too_big = True
         while True:
-            alive = False
             for name in (self._name, f"{self._name}-get"):
                 try:
                     _docker("kill", name)
-                    seen = _docker("inspect", "-f", "{{.State.Running}}", name)
-                    stopped = (seen.returncode == 0 and seen.stdout.strip() == "false") or "No such" in seen.stderr
-                    alive = alive or not stopped
                 except (ScanError, OSError):
-                    alive = True  # we do not know, so it is not stopped
-            if not alive or self._closed.wait(2):
+                    pass  # Docker is slow: the next round tries again
+            if self._closed.wait(2):
                 return
 
     def start(self) -> Launch:
@@ -435,8 +441,9 @@ class Running:
             raise ScanError("The container for running projects is not ready.")
         if plan.node:
             # From the install on: npm writes in the same volume.
-            self._watcher = threading.Thread(target=self._watch_disk, name="jungle-disk", daemon=True)
-            self._watcher.start()
+            self._watchers = [threading.Thread(target=look, name="jungle-disk", daemon=True) for look in (self._watch_free, self._watch_size)]
+            for watcher in self._watchers:
+                watcher.start()
             clean, refused, lock = clean_package(self._project / plan.entry)
             failed = self._install_node(plan, clean, lock)
             if self._too_big:
@@ -515,6 +522,8 @@ class Running:
             'tar -C /src --exclude=node_modules --exclude=package-lock.json -cf - . | tar -C /work --no-same-owner -xf - 2>/dev/null; '
             'cd "/work/$0" && exec "$@"'
         ) if plan.node else 'cp -r /src/. /work/ && cd "/work/$0" && exec "$@"'
+        if self._too_big:
+            raise ScanError(TOO_BIG)
         done = _docker(
             "run", "-d", "--name", self._name, "--network", "none", "--read-only",
             "--log-driver", "local", "--log-opt", "max-size=5m", "--log-opt", "max-file=1", "--log-opt", "compress=false",
