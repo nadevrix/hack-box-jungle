@@ -68,7 +68,13 @@ export async function tokenOf(env, account) {
 /* The repos that the person chose for this app, and nothing else. */
 export async function repos(token) {
   const places = (await (await api("/user/installations?per_page=20", token)).json()).installations ?? [];
-  const lists = await Promise.all(places.map(async (place) => (await (await api(`/user/installations/${place.id}/repositories?per_page=100`, token)).json()).repositories ?? []));
+  const part = async (id, page) => (await api(`/user/installations/${id}/repositories?per_page=100&page=${page}`, token)).json();
+  const lists = await Promise.all(places.map(async ({ id }) => {
+    const first = await part(id, 1);
+    const more = Math.min(3, Math.ceil((first.total_count ?? 0) / 100));
+    const rest = await Promise.all(Array.from({ length: Math.max(0, more - 1) }, (_, n) => part(id, n + 2)));
+    return [first, ...rest].flatMap((said) => said.repositories ?? []);
+  }));
   return lists.flat().map((repo) => ({ name: repo.full_name, private: repo.private })).sort((a, b) => b.private - a.private || a.name.localeCompare(b.name));
 }
 /* Is it a private project that this person let us read? */

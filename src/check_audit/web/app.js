@@ -388,14 +388,25 @@ async function signedIn(box) {
   } }, me.key ? t.keyNew : t.keyMake);
   const dropKey = me.key ? h("button", { type: "button", className: "btn stone", onclick: async () => { if ((await send("/api/key", "DELETE")).ok) { me.key = false; showPrivate(); } } }, t.keyDrop) : null;
   box.replaceChildren(
-    h("section", { className: "sheet" }, h("h2", {}, `${t.hello} ${me.login}`), list, h("div", { className: "acts" }, h("a", { className: "btn", href: install, target: "_blank", rel: "noopener" }, t.reposPick), h("button", { type: "button", className: "btn stone", onclick: showPrivate }, t.reposAgain))),
+    h("section", { className: "sheet" }, h("h2", {}, `${t.hello} ${me.login}`), list, h("div", { className: "acts" }, h("a", { className: "btn", href: install, target: "_blank", rel: "noopener" }, t.reposPick), h("button", { type: "button", className: "btn stone", onclick: () => showPrivate() }, t.reposAgain))),
     h("section", { className: "sheet" }, h("h2", {}, t.keyTitle), h("p", {}, t.keyText), h("div", { className: "acts" }, makeKey, dropKey), place),
     h("section", { className: "sheet" }, h("h2", {}, t.leaveTitle), h("p", {}, t.leaveText), leave));
-  const reply = await fetch("/api/repos").catch(() => null);
-  const data = await reply?.json().catch(() => null);
-  if (reply?.status === 401) { me.login = ""; return box.isConnected ? showPrivate() : null; }
-  const repos = data?.repos ?? [];
-  list.replaceChildren(repos.length ? h("ul", { className: "repos" }, repos.map((repo) => h("li", {}, h("button", { type: "button", onclick: () => { link = `https://github.com/${repo.name}`; store.set("link", link); go("/choose"); } }, bold(repo.name), h("span", { className: `stamp ${repo.private ? "review" : ""}` }, repo.private ? t.privateWord : t.publicWord))))) : h("p", {}, t.reposNone));
+  const how = h("details", { open: true }, h("summary", {}, bold(t.howTitle)), h("ol", {}, t.how.map((row) => h("li", {}, row))));
+  list.after(how);
+  async function ask() {
+    const reply = await fetch("/api/repos").catch(() => null);
+    const data = await reply?.json().catch(() => null);
+    if (!box.isConnected) return;
+    if (reply?.status === 401) { me.login = ""; showPrivate(); return; }
+    if (!reply?.ok) { list.replaceChildren(h("p", {}, t.offline)); return; }
+    const repos = data.repos;
+    if (repos.length) how.open = false;
+    list.replaceChildren(...(repos.length ? [h("p", {}, t.reposTap), h("ul", { className: "repos" }, repos.map((repo) => h("li", {}, h("button", { type: "button", onclick: () => { link = `https://github.com/${repo.name}`; store.set("link", link); go("/choose"); } }, bold(repo.name), h("span", { className: `stamp ${repo.private ? "review" : ""}` }, repo.private ? t.privateWord : t.publicWord)))))] : [h("p", {}, t.reposNone)]));
+  }
+  // The person goes to GitHub in another tab: when they come back, the list is already new.
+  const back = () => { if (!box.isConnected) document.removeEventListener("visibilitychange", back); else if (!document.hidden) ask(); };
+  document.addEventListener("visibilitychange", back);
+  await ask();
 }
 
 /* Moving around */
