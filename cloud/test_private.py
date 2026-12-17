@@ -6,7 +6,7 @@ import os
 import subprocess
 import time
 
-from helpers import URL, ask, kitchen, new
+from helpers import NET, URL, ask, kitchen, new
 
 ana, leo, nobody = new(), new(), new()
 key = "jungle_" + "k" * 43
@@ -32,7 +32,7 @@ assert len(json.loads(ask("/api/mine", cookie=ana)[1])["jobs"]) == 1 and json.lo
 code, body, _ = ask("/check/ana/secret?only=deps", Authorization=f"Bearer {key}")
 assert code == 200 and "SECRET REPORT" in body
 for headers in ({}, {"cookie": leo}):  # without the key it is a new question about a public project
-    code, body, _ = ask("/check/ana/secret?only=deps", ip="203.0.113.77", **headers)
+    code, body, _ = ask("/check/ana/secret?only=deps", ip=f"{NET}.77", **headers)
     assert "SECRET" not in body, body
 
 for path, method in (("/api/key", "POST"), ("/api/key", "DELETE"), ("/api/me", "DELETE"), ("/api/repos", "GET")):

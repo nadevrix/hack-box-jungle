@@ -16,7 +16,8 @@ Example: {base}/check/nadevrix/michi-hack
 - `200`: the report, in Markdown.
 - `404`: the project does not exist or is private. Only public GitHub projects work.
 - `422`: the project was refused, for example because it is too large. The text says why.
-- `429` or `503`: too many requests. Wait a few minutes.
+- `429`: too many requests from you. Two projects at a time, and twelve in one hour. Wait as long as the `Retry-After` header says.
+- `503`: the line is full, or something failed on our side with this project. Wait as long as `Retry-After` says. Asking sooner does not start it again.
 
 You can choose what to check with `?only=`, separated by commas. If you are not sure, leave it out and everything is checked.
 
@@ -51,7 +52,7 @@ The person makes a key on {base}/private, after they enter with GitHub and choos
     Authorization: Bearer jungle_...
 
 - Send the key only to {base}. Never write it in a file, a commit or a log.
-- `401`: the key was cancelled, or GitHub asks the person to enter again on that page.
+- `401`: the key is not complete, it was cancelled, or GitHub asks the person to enter again on that page.
 - `404`: the person has not chosen that project for us on GitHub yet.
 
 If this server has no accounts, the program is open source and can check a local folder: https://github.com/nadevrix/hack-box-jungle

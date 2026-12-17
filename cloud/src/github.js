@@ -49,7 +49,7 @@ export async function finish(env, owner) {
   return "in";
 }
 async function sealed(env, said) {
-  return [await lock(env, said.access_token), now() + (said.expires_in ?? 28800), await lock(env, said.refresh_token ?? ""), now() + (said.refresh_token_expires_in ?? 0)];
+  return [await lock(env, said.access_token), now() + (said.expires_in ?? 10 * 365 * 86400) /* no end date: the app does not use tokens that expire */, await lock(env, said.refresh_token ?? ""), now() + (said.refresh_token_expires_in ?? 0)];
 }
 
 /* A token that works for some minutes more, or null when the person has to enter again. */

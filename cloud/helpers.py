@@ -8,11 +8,16 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import time
+
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8787"
+# One address may send 12 projects in an hour. Each run of the tests comes from other addresses, so it can be repeated.
+NET = f"203.{int(time.time()) % 250}.113"
+SIX = f"2001:db8:{int(time.time()) % 9000:x}"
 KEY = re.search(r"KITCHEN_KEY=(\S+)", (Path(__file__).parent / ".dev.vars").read_text())[1]
 
 
-def ask(path, method="GET", form=None, data=None, cookie="", ip="203.0.113.1", **headers):
+def ask(path, method="GET", form=None, data=None, cookie="", ip=f"{NET}.1", **headers):
     body = urllib.parse.urlencode(form, doseq=True).encode() if form is not None else json.dumps(data).encode() if data is not None else None
     method = "POST" if body and method == "GET" else method
     if method != "GET" and "Origin" not in headers and data is None:

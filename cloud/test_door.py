@@ -3,7 +3,7 @@
 import json
 import time
 
-from helpers import URL, ask, kitchen, new
+from helpers import NET, SIX, URL, ask, kitchen, new
 
 OTHER = f"other-{int(time.time())}"  # the same report is kept for an hour, so each run asks for a new one
 REPO = "https://github.com/owner/project"
@@ -18,17 +18,17 @@ assert ask("/api/audits", form={"repo": REPO, "goals": "nope"}, cookie=ana)[0] =
 assert ask("/api/audits", form={"repo": REPO, "goals": "gitleaks.other"}, cookie=ana, Origin="https://evil.example")[0] == 403
 
 ids = []
-for cookie, ip in ((ana, "203.0.113.2"), (leo, "203.0.113.3"), (ana, "203.0.113.2")):
+for cookie, ip in ((ana, f"{NET}.2"), (leo, f"{NET}.3"), (ana, f"{NET}.2")):
     code, body, _ = ask("/api/audits", form={"repo": REPO, "goals": ["gitleaks.other", "osv"]}, cookie=cookie, ip=ip)
     assert code == 202, body
     ids.append(json.loads(body)["id"])
-assert ask("/api/audits", form={"repo": REPO, "goals": "osv"}, cookie=ana, ip="203.0.113.9")[0] == 429, "two for each visitor"
-assert ask("/api/audits", form={"repo": REPO, "goals": "osv"}, cookie=new(), ip="203.0.113.2")[0] == 429, "a new cookie is not a new visitor"
+assert ask("/api/audits", form={"repo": REPO, "goals": "osv"}, cookie=ana, ip=f"{NET}.9")[0] == 429, "two for each visitor"
+assert ask("/api/audits", form={"repo": REPO, "goals": "osv"}, cookie=new(), ip=f"{NET}.2")[0] == 429, "a new cookie is not a new visitor"
 seen = json.loads(ask("/api/mine", cookie=ana)[1])
 assert [j["id"] for j in seen["jobs"]] == [ids[2], ids[0]] and seen["in_line"] == 3 and seen["awake"] is True
 assert seen["jobs"][0]["ahead"] == 2, "order of arrival, with everybody"
 
-assert ask("/check/owner/from-a-page", ip="2001:db8:1:2::9", **{"Sec-Fetch-Site": "cross-site"})[0] == 403
+assert ask("/check/owner/from-a-page", ip=f"{SIX}:2::9", **{"Sec-Fetch-Site": "cross-site"})[0] == 403
 
 work = kitchen("next")[1]
 assert work["id"] == ids[0] and work["goals"] == ["gitleaks.other", "osv"] and work["token"] == ""
@@ -50,9 +50,9 @@ for job in ids[1:]:
     kitchen("next")
     kitchen("done", id=job, **done)
 
-code, body, headers = ask(f"/check/owner/{OTHER}?only=secrets", ip="203.0.113.4")
+code, body, headers = ask(f"/check/owner/{OTHER}?only=secrets", ip=f"{NET}.4")
 assert code == 202 and headers["Retry-After"] == "30" and "Set-Cookie" not in headers
-assert ask(f"/check/Owner/{OTHER}?only=secrets", ip="203.0.113.5")[0] == 202
+assert ask(f"/check/Owner/{OTHER}?only=secrets", ip=f"{NET}.5")[0] == 202
 job = kitchen("next")[1]
 assert job["name"] == f"owner/{OTHER}" and not kitchen("alive")[1]
 kitchen("done", id=job["id"], **done)
@@ -60,10 +60,27 @@ assert ask(f"/check/owner/{OTHER}?only=secrets")[0] == 200 and not kitchen("next
 assert ask(f"/check/owner/{OTHER}?only=all")[0] == 422 and ask("/check/owner/..%2f..")[0] == 404
 assert ask(f"/check/owner/{OTHER}", Authorization="Bearer jungle_" + "x" * 43)[0] == 401
 
-sixes = [ask(f"/check/owner/six-{n}-{OTHER}", ip=f"2001:db8:1:2:{n}::1")[0] for n in range(3)]
+sixes = [ask(f"/check/owner/six-{n}-{OTHER}", ip=f"{SIX}:2:{n}::1")[0] for n in range(3)]
 assert sixes == [202, 202, 429], "one home with many IPv6 addresses is one visitor"
 while (job := kitchen("next")[1]).get("id"):
     kitchen("done", id=job["id"], **done)
+
+# A project that broke is not run again at every visit, and the agent hears when to come back.
+assert ask(f"/check/owner/broke-{OTHER}", ip=f"{NET}.6")[0] == 202
+job = kitchen("next")[1]
+kitchen("done", id=job["id"], **{**done, "state": "broken", "message": "Something failed on our side."})
+code, body, headers = ask(f"/check/owner/broke-{OTHER}", ip=f"{NET}.6")
+assert code == 503 and headers["Retry-After"] == "600" and not kitchen("next")[1].get("id"), "it is not put in line again"
+assert ask(f"/check/owner/{OTHER}", Authorization="Bearer jungle_short")[0] == 401, "a key that lost a letter is a wrong key"
+assert ask("/check/%zz")[0] == 404
+assert ask(f"/check/owner/{OTHER}?only=secrets&fresh=0")[0] == 200, "fresh=0 does not start new work"
+
+# Two at a time is not the only limit: one address gets 12 projects in an hour.
+for n in range(12):
+    assert ask("/api/audits", form={"repo": f"{REPO}-{n}", "goals": "osv"}, cookie=new(), ip=f"{NET}.77")[0] == 202, n
+    kitchen("done", id=kitchen("next")[1]["id"], **done)
+code, body, headers = ask("/api/audits", form={"repo": REPO, "goals": "osv"}, cookie=new(), ip=f"{NET}.77")
+assert code == 429 and "one hour" in body and headers["Retry-After"] == "900"
 
 for path, method in (("/api/repos", "GET"), ("/api/key", "POST"), ("/api/me", "DELETE")):
     assert ask(path, method, cookie=ana)[0] == 401, path
