@@ -176,8 +176,8 @@ def test_installing_reaches_the_package_stores_and_nothing_else():
 
 @needs_docker
 def test_holes_in_what_a_library_brings_along_are_found(tmp_path):
-    # Flask 0.12 is the only line, and the old Jinja2 comes with it. A safer setting once hid this.
-    root = write(tmp_path / "a", requirements_txt="flask==0.12\n")
+    # The only line is an old requests, which needs urllib3 older than 1.24. A safer setting once hid this.
+    root = write(tmp_path / "a", requirements_txt="requests==2.19.1\n")
     items = audit(str(root), ["osv"], Minds(), run=run_docker).results[0].items
-    assert any("flask 0.12 " in i.finding.title for i in items)
-    assert any("flask 0.12 " not in i.finding.title for i in items)
+    names = {i.finding.title.split()[0] for i in items}
+    assert {"requests", "urllib3"} <= names
