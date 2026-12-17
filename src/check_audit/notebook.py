@@ -119,6 +119,7 @@ def join_same(items: list[ReviewedFinding], config_path: str) -> tuple[list[Revi
         same.sort(key=lambda i: (ORDER[i.finding.tool_severity], -len(i.finding.title + i.finding.fix)))
         first, rest = same[0], same[1:]
         first.also = [i.finding for i in rest]
+        line = _without_place(line, same)
         first.joined = line if _only_from(line, same) else ""
         if not first.finding.fix:
             first.finding.fix = next((i.finding.fix for i in rest if i.finding.fix), "")
@@ -221,6 +222,17 @@ def _which(note: ReviewedFinding, listed: list[ReviewedFinding], config_path: st
         _answers.clear()
     _answers[question] = answer[0]
     return listed[answer[0] - 1].number if answer[0] else 0
+
+
+def _without_place(line: str, same: list[ReviewedFinding]) -> str:
+    """A model likes to start with "app.py, line 3:", like the rows it was given. The report already says where."""
+
+    for item in same:
+        place = re.match(rf"\s*{re.escape(item.finding.file)}(?:,? lines? [\d, ]+)?\s*:\s*", line)
+        if place and line[place.end():].strip():
+            rest = line[place.end():].strip()
+            return rest[:1].upper() + rest[1:]
+    return line
 
 
 def _only_from(line: str, same: list[ReviewedFinding]) -> bool:

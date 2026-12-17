@@ -10,7 +10,7 @@ from check_audit import engine
 from check_audit.engine import Minds, join_later
 from check_audit.intake import IntakeError, fetch
 from check_audit.models import CheckResult, Finding, GoalResult, Review, ReviewedFinding
-from check_audit.notebook import pile
+from check_audit.notebook import _without_place, pile
 from check_audit.report import to_markdown
 from check_audit.scanners import ScanError, run_docker, run_local, scan_secrets
 
@@ -170,6 +170,14 @@ def test_a_file_that_bandit_cannot_read_is_not_called_clear(tmp_path):
     note = report.results[0].goals[0].note
     assert "could not read 1 Python file" in note and report.results[0].outcome == "review"
     assert "could not read 1 Python file" in to_markdown("x", report.results)
+
+
+def test_a_joined_line_does_not_repeat_the_place():
+    a = Finding(id="1", tool="Trivy", rule="DS-0001", title="':latest' tag used", file="docker/x.Dockerfile", line=3, tool_severity="medium")
+    b = a.model_copy(update={"id": "2", "tool": "Hadolint", "rule": "DL3007", "title": "Using latest is prone to errors"})
+    same = pile([a, b])
+    assert _without_place("docker/x.Dockerfile, line 3: ':latest' tag used.", same) == "':latest' tag used."
+    assert _without_place("Using latest is prone to errors", same) == "Using latest is prone to errors"
 
 
 def test_one_tool_with_five_jobs_is_named_once():
