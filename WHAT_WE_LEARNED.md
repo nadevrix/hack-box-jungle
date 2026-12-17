@@ -6,7 +6,9 @@
 
 **Let plain code do what plain code can do.** Running tools, reading their formats, hiding secrets and putting the list in order need no AI. Wapiti wrote about 50,000 characters for a five-page app. The model gets a short line for each problem.
 
-**One question with the whole list beats many small ones.** Comparing warnings one by one sounds lighter. On a network where each answer takes minutes, the number of questions is the cost.
+**Find the size of question that each model can answer.** OSS-20B could compare fifteen warnings at once. Gemma 4 could not: in the one answer we watched live it thought for about 500 tokens and then went silent. With one warning against the list, and one number as the answer, Gemma 4 answered five of seven questions, all five right, in about a minute each. So now Gemma 4 compares one by one, and OSS-20B, which is good with tools, writes the joined lines.
+
+**Do not make people wait for the AI.** The tools need a minute or two, the models need from ten minutes up. The report is out when the tools finish, and the agents improve it later.
 
 **Read the log before blaming the model.** For a day we thought the model was failing. The log showed right answers that we lost ourselves: one behind an extra question, one written as text, one that came 21 seconds after our own limit.
 
@@ -20,16 +22,20 @@
 
 **Read the scale of each tool.** Wapiti uses 0 to 4. We guessed it wrong at first, and a command hole came out as "medium". Running it on our own broken sample showed it.
 
-## Results with the real model
+## Results with the real models
 
-`evals/join.py`: ten warnings about one Dockerfile, with three repeated pairs.
+Ten warnings about one Dockerfile, with three repeated pairs, all in one question (`evals/join.py`):
 
 | Model on Portal | Runs | All three pairs, none wrong | No answer |
 |---|---|---|---|
 | `oss-20b` | 6 | 5, in 115 to 623 seconds | 1 |
 | `gemma4` | 1 | 0 | 1 |
 
-It is one small exam, so it shows that the idea works, not how often it fails on other projects. Only the last `oss-20b` run also asked for the joined lines.
+Fifteen warnings about our sample shop, from the code and from outside, all in one question: three runs ended with no usable answer, while Portal reported a partial disruption. The log held three answers from `oss-20b` with five of six pairs right. We had lost them ourselves, and that led to the fixes above.
+
+The same shop with the final design, one warning at a time with `gemma4`: in 10 minutes it joined two pairs and none wrong. One of them is the hard kind: Wapiti ran a command through `/ping` from outside, and Bandit had seen `shell=True` in `app.py`, line 29. `oss-20b` did not answer in time in that run, so those lines kept the words of the tools.
+
+These are small exams on our own samples. They show that the idea works, not how often it fails on other projects.
 
 ## Feedback for OpenMinion
 

@@ -4,8 +4,8 @@ OpenMinion 0.1.27 from PyPI, Python 3.12, Linux x86_64. Models through Cortensor
 
 | Block | How we used it | Result |
 |---|---|---|
-| `Agent` | Two roles: one compares in text with no tools, the other one writes the list with a tool. A new agent for each try | Works |
-| Several `Agent` at once | Two threads ask the same thing and the first good answer wins | Works in our tests. `cancel_event` stops the slower one |
+| `Agent` | Two roles: one compares with no tools and answers one number, the other one writes the list with a tool. A new agent for each question | Works |
+| Several `Agent` at once | Two questions at the same time, and for the hands the same question twice: the first good answer wins | Works in our tests. `cancel_event` stops the slower one |
 | `timeout_seconds` | A limit for each turn | It covers the retries inside the turn too. See 7 |
 | `@tool` with `READ_ONLY` | `submit_groups`; also `read_code` and `submit_review` in the optional judge | Works, and runs with no approval prompt |
 | `forced_tools` | In the judge, makes the first step read the code | Works |

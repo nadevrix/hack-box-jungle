@@ -56,14 +56,15 @@ GitHub link -> line -> tools -> a small translator per tool -> comparer -> hands
 ```
 
 1. Plain code runs the tools and turns each format into the same short line. Wapiti alone writes about 50,000 characters for a five-page app, and the models never see them.
-2. **The comparer** is an `Agent` with no tools. It reads up to 25 lines and answers in JSON text: which numbers tell the same problem, and one line for each group.
-3. **The hands** are a second `Agent` with one `@tool`, `READ_ONLY`: `submit_groups(groups, lines)`. It takes that answer, removes a group that is clearly wrong, and presses the button.
-4. Both answers pass the same check in plain code. A number that is not in the list, or used twice, is rejected. If a joined line has a version, CVE or other number that no tool said, we drop that line and keep the tool's own words.
+2. **The comparer** is an `Agent` with no tools. It gets one new warning and the list, and answers with one number: which line tells the same problem, or 0. Then a new agent takes the next warning with a fresh mind. Code asks only the questions that make sense: the same file, or a page and the code behind it.
+3. **The hands** are a second `Agent` with one `@tool`, `READ_ONLY`: `submit_groups(groups, lines)`. For the warnings that match, it writes one line with what all of them said.
+4. Plain code checks every answer. A number that is not in the list is rejected and the question goes out again. If a joined line has a version, CVE or other number that no tool said, we drop that line and keep the tool's own words.
 5. When an answer is saved, `cancel_event` ends the turn. This skips the closing model calls.
-6. `ProviderError` and `TurnTimeoutError` mean another try. What was compared is never lost: if the hands fail, code uses it as it is. If nobody answers in time, the report comes out complete, with its repeated lines, and the server asks again when the line is empty.
-7. Plain code puts the list in order, using the severity that came with each warning.
+6. `ProviderError` and `TurnTimeoutError` mean another try for that one question. What was answered is remembered.
+7. On the page, the report is out as soon as the tools finish. The agents improve it afterwards, and never hold the line. If they do not finish, the list is complete and says so.
+8. Plain code puts the list in order, using the severity that came with each warning.
 
-On Portal we use `gemma4` to compare and `oss-20b` as the hands. With one model, the hands do both things.
+On Portal we use `gemma4` to compare and `oss-20b` as the hands. With one model, the hands do both things, in parts of 25 lines.
 
 The agents do not decide if a warning is true. We tried that and turned it off: see [What We Learned](WHAT_WE_LEARNED.md). It is still there as `check-audit --judge`.
 
@@ -88,7 +89,7 @@ Both are removed at the end. Containers share the kernel of the machine, so do n
 - Projects that need a package without a wheel, a database, keys or a lot of memory do not start here. The report says so.
 - Languages without a tool, such as Go or PHP, are named in the report as not looked at.
 - The outside test makes about 150 quick visits. It is not a real load test.
-- Repeated warnings that fall in different batches of 25 are not joined.
+- The comparer takes up to 24 questions for each project, the most serious warnings first.
 - A clear result means these tools found nothing. It does not mean the project is safe.
 
 More: [Building Blocks Tested](BUILDING_BLOCKS_TESTED.md), [What We Learned](WHAT_WE_LEARNED.md).

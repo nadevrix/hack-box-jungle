@@ -119,7 +119,9 @@ def audit(
 
         items = pile(everything)
         use_ai, joined = not no_list, True
-        if use_ai and minds.join and items:
+        if use_ai and not minds.join:
+            joined = len({i.finding.tool for i in items}) < 2  # two tools may repeat each other
+        elif use_ai and items:
             progress("join|")
             items, joined = minds.join(items)
         judged = 0
@@ -143,22 +145,18 @@ def audit(
     return Report(results, unread(files) if "code" in packs else {}, joined)
 
 
-def join_later(results: list[CheckResult], minds: Minds) -> list[CheckResult] | None:
-    """Ask the AI again about a finished report. None means that it did not answer this time."""
+def join_later(results: list[CheckResult], minds: Minds) -> tuple[list[CheckResult], bool]:
+    """Let the AI work on a finished report. False means that it has to go on with it later."""
 
     if minds.join is None:
-        return None
+        return results, True
     items = [item.model_copy(deep=True) for result in results for item in result.items]
-    ready = [i for i in items if i.also]
-    items, joined = minds.join([i for i in items if not i.also])
-    if not joined:
-        return None
-    items += ready
+    items, joined = minds.join(items)
     items.sort(key=lambda i: (ORDER[i.review.severity], i.number))
     return [
         _settle(result.model_copy(deep=True), [_plain(i) for i in items if GOALS[i.finding.goal].pack == result.check])
         for result in results
-    ]
+    ], joined
 
 
 def _covered(finding: Finding, hidden: set[str]) -> Finding:

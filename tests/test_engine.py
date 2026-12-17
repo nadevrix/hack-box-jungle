@@ -160,7 +160,8 @@ def test_a_finished_report_can_be_joined_later():
         items[0].also, items[0].joined = [items[1].finding], "One problem"
         return items[:1], True
 
-    after = join_later(results, Minds(join=join))
+    after, done = join_later(results, Minds(join=join))
+    assert done
     assert [len(r.items) for r in after] == [1, 0] and after[0].items[0].joined == "One problem"
-    assert join_later(results, Minds(join=lambda items: (items, False))) is None
+    assert join_later(results, Minds(join=lambda items: (items, False)))[1] is False
     assert [len(r.items) for r in results] == [1, 1]

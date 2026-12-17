@@ -24,7 +24,7 @@ _STATE = {"ran": "ran", "not_needed": "does not apply", "failed": "could not che
 def _plain(text: str) -> str:
     """Model and repo text must not become links, images or HTML."""
 
-    return re.sub(r"([\\`*_\[\]()!|#])", r"\\\1", html.escape(" ".join(text.split())))
+    return re.sub(r"([\\`*_\[\]()!|#])", r"\\\1", html.escape(" ".join(text.split()), quote=False))
 
 
 def to_markdown(

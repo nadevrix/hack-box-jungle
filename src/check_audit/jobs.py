@@ -20,10 +20,9 @@ log = logging.getLogger(__name__)
 MAX_WAITING = 20
 MAX_EACH = 2  # projects of one visitor in the line at the same time
 KEEP = 200
-Later = Callable[[list[CheckResult]], list[CheckResult] | None]
+Later = Callable[[list[CheckResult]], tuple[list[CheckResult], bool]]
 MAX_TRIES = 8
-# A question we hang up on keeps its place on Cortensor for about 15 minutes, so we let the places empty.
-REST_SECONDS = 1200
+REST_SECONDS = 120  # after the AI did not finish a report, before it goes on with it
 Work = Callable[["Job", str, Callable[[str | CheckResult], None]], Report]
 
 
@@ -50,12 +49,13 @@ class Job(BaseModel):
     unread: dict[str, int] = {}
     joined: bool = True  # False while the AI still has to join the repeated lines
     tries: int = 0
+    tired: bool = False  # the AI never finished, and it does not try any more
+    raw: list[CheckResult] = []  # what the tools said, before the AI: each try starts from here
 
 
 class Line:
     def __init__(self, work: Work, folder: Path, later: Later | None = None) -> None:
         self._work, self._folder, self._later = work, folder, later
-        self._rest = time.monotonic() + REST_SECONDS  # no second tries before this moment
         folder.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, Job] = {}
         self._sources: dict[str, str] = {}
@@ -71,6 +71,8 @@ class Line:
                 continue  # written by an older version: kept on disk, not shown
             self._jobs[job.id] = job
         threading.Thread(target=self._run, name="check-line", daemon=True).start()
+        if later:
+            threading.Thread(target=self._keep_joining, name="check-join", daemon=True).start()
 
     def add(self, source: str, name: str, goals: list[str], owner: str, place: str = "") -> Job:
         with self._lock:
@@ -115,14 +117,7 @@ class Line:
 
     def _run(self) -> None:
         while True:
-            try:
-                job = self._jobs[self._queue.get(timeout=5)]
-            except queue.Empty:
-                try:
-                    self._try_again()
-                except Exception:
-                    log.exception("A second try stopped")  # the line must go on
-                continue
+            job = self._jobs[self._queue.get()]
             source = self._sources.pop(job.id)
             job.state = "running"
 
@@ -135,6 +130,7 @@ class Line:
             try:
                 report = self._work(job, source, step)
                 job.results, job.unread, job.joined = report.results, report.unread, report.joined
+                job.raw = [] if report.joined else report.results
                 job.state = "done"
             except IntakeError as exc:
                 job.state, job.message = "refused", str(exc)
@@ -152,22 +148,29 @@ class Line:
         except (OSError, ValueError):
             log.exception("Audit %s could not be saved", job.id)  # the line must go on
 
-    def _try_again(self) -> None:
-        """Nobody is waiting: ask the AI again about a report that still has repeated lines."""
+    def _keep_joining(self) -> None:
+        """The AI goes through the finished reports, one at a time, and never holds the line."""
 
-        if self._later is None or time.monotonic() < self._rest:
-            return
-        late = [j for j in list(self._jobs.values()) if j.state == "done" and not j.joined and j.tries < MAX_TRIES]
-        if not late:
-            return
-        job = min(late, key=lambda j: (j.tries, j.created))
-        job.tries += 1
-        try:
-            results = self._later(job.results)
-        except Exception:
-            log.exception("Audit %s could not be joined", job.id)
-            results = None
-        if results is not None:
-            job.results, job.joined = results, True
-        self._save(job)
-        self._rest = time.monotonic() + REST_SECONDS if results is None else 0.0
+        rest: dict[str, float] = {}
+        while True:
+            time.sleep(1)
+            try:
+                now = time.monotonic()
+                late = [
+                    j for j in list(self._jobs.values())
+                    if j.state == "done" and not j.joined and j.tries < MAX_TRIES and rest.get(j.id, 0) <= now
+                ]
+                if not late:
+                    continue
+                job = min(late, key=lambda j: (j.tries, j.created))
+                job.tries += 1
+                job.results, job.joined = self._later(job.raw or job.results)
+                if job.joined:
+                    job.raw = []
+                else:
+                    job.tired = job.tries >= MAX_TRIES
+                    rest[job.id] = time.monotonic() + REST_SECONDS
+                self._save(job)
+            except Exception:
+                log.exception("The AI could not work on a report")
+                time.sleep(30)

@@ -11,31 +11,35 @@ import json
 import re
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, Lock, Thread
 
 from openminion import Agent, ProviderError, TurnTimeoutError, tool
 
 from . import quiet  # noqa: F401  (turns off a model call that loses finished answers)
-from .models import ReviewedFinding, Severity
+from .catalog import GOALS
+from .models import Finding, ReviewedFinding, Severity
 
 ORDER: dict[Severity, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-# Two models work in turns, each on what it does well. One compares and answers in plain text. The
-# other one has the hands: it reads that answer and presses the button that writes it in the list.
-# On Cortensor a good answer took from 15 to 300 seconds in our logs, and a lost one says nothing for
-# seven minutes. So we do not hang up early: we ask again while the first one works, and the first
-# good answer wins. When every machine is busy it says so at once, and then we have to wait.
-# If nobody answers in this time, the report comes out with its repeated lines, and the waiting line
-# tries again later, when it has nothing else to do (see jobs.py).
-COMPARE_SECONDS = 300
+# Two models work in turns, each on what it does well.
+# The comparer is fast with short questions and got lost with the whole list. So it sees one new note
+# and the list, says one number, and forgets. It needs no tool for that.
+# The hands then write one line for each group, with a tool.
+# If somebody does not answer, the report comes out with its repeated lines, and the waiting line tries
+# again later, when it has nothing else to do (see jobs.py). What was answered is remembered.
+QUESTION_SECONDS = 130
+COMPARE_SECONDS = 600
+COMPARE_AT_ONCE = 2
+MAX_QUESTIONS = 24
 HANDS_SECONDS = 300
 PAUSE_SECONDS = 25
-# When each asker begins. Silence does not say if a model is thinking or lost, so the same question
-# goes out again: soon for the fast model, later for the slow one.
-# Not more than two: a question we leave behind keeps one of the few places of the model.
-COMPARE_STARTS = (0, 90)
-HANDS_STARTS = (0, 180)
+# When each asker begins. Silence does not say if a model is thinking or lost, so the question goes out
+# again. Not more than twice: a question we leave behind keeps one of the few places of the model.
+HANDS_STARTS = (0, 150)
+Groups = list[tuple[set[int], str]]
 MAX_LISTED = 25
+_PACK = {goal.id: goal.pack for goal in GOALS.values()}
 COMPARER = "comparer.json"  # its config sits next to the main one
 
 _TASK = (
@@ -98,31 +102,123 @@ def join_same(items: list[ReviewedFinding], config_path: str) -> tuple[list[Revi
 
     if len({i.finding.tool for i in items}) < 2:
         return items, True
-    complete = True
-    # Notes about the same file or page go side by side, so they fall in the same batch.
-    near = sorted(items, key=lambda i: (i.finding.file.split("?")[0], i.finding.line, i.number))
+    comparer = Path(config_path).with_name(COMPARER)
+    if comparer.is_file():
+        groups, complete = _compare_each(items, str(comparer))
+        if groups:
+            groups, written = _write_lines(items, groups, config_path)
+            complete = complete and written
+    else:
+        groups, complete = _compare_all(items, config_path)
     gone: set[int] = set()
+    for numbers, line in groups:
+        same = [i for i in items if i.number in numbers and i.number not in gone]
+        if len({i.finding.tool for i in same}) < 2:
+            continue  # two warnings of one tool are two problems: the tool already told them apart
+        # The worst one leads, and among equals the one that says more.
+        same.sort(key=lambda i: (ORDER[i.finding.tool_severity], -len(i.finding.title + i.finding.fix)))
+        first, rest = same[0], same[1:]
+        first.also = [i.finding for i in rest]
+        first.joined = line if _only_from(line, same) else ""
+        if not first.finding.fix:
+            first.finding.fix = next((i.finding.fix for i in rest if i.finding.fix), "")
+        gone |= {i.number for i in rest}
+    return [i for i in items if i.number not in gone], complete
+
+
+def _compare_all(items: list[ReviewedFinding], config_path: str) -> tuple[Groups, bool]:
+    """With one model only: it sees the list in parts, and both compares and writes."""
+
+    # Notes about the same file or page go side by side, so they fall in the same part.
+    near = sorted(items, key=lambda i: (i.finding.file.split("?")[0], i.finding.line, i.number))
+    groups: Groups = []
     for start in range(0, len(near), MAX_LISTED):
         batch = near[start : start + MAX_LISTED]
         if len({i.finding.tool for i in batch}) < 2:
             continue
-        groups = _ask_same(batch, config_path)
-        if groups is None:
-            complete = False
-            break  # the next batch would wait for nothing
-        for numbers, line in groups:
-            same = [i for i in batch if i.number in numbers and i.number not in gone]
-            if len({i.finding.tool for i in same}) < 2:
-                continue  # two warnings of one tool are two problems: the tool already told them apart
-            # The worst one leads, and among equals the one that says more.
-            same.sort(key=lambda i: (ORDER[i.finding.tool_severity], -len(i.finding.title + i.finding.fix)))
-            first, rest = same[0], same[1:]
-            first.also = [i.finding for i in rest]
-            first.joined = line if _only_from(line, same) else ""
-            if not first.finding.fix:
-                first.finding.fix = next((i.finding.fix for i in rest if i.finding.fix), "")
-            gone |= {i.number for i in rest}
-    return [i for i in items if i.number not in gone], complete
+        found = _ask_same(batch, config_path)
+        if found is None:
+            return groups, False  # the next part would wait for nothing
+        groups += found
+    return groups, True
+
+
+def _can_match(a: Finding, b: Finding) -> bool:
+    """Is the question worth asking? Two tools, and the same file, or a page and the code behind it."""
+
+    if a.tool == b.tool:
+        return False
+    page, other = (a, b) if _PACK.get(a.goal) == "outside" else (b, a)
+    if _PACK.get(page.goal) == "outside":
+        return _PACK.get(other.goal) in {"outside", "code"}
+    return a.file == b.file
+
+
+_answers: dict[str, int] = {}  # what the comparer already said, so that a second try goes on from there
+
+
+def _compare_each(items: list[ReviewedFinding], config_path: str) -> tuple[Groups, bool]:
+    """One note against the list, then the next one, with a fresh mind each time."""
+
+    asks: list[tuple[ReviewedFinding, list[ReviewedFinding]]] = []
+    tools = sorted({i.finding.tool for i in items}, key=lambda t: -sum(i.finding.tool == t for i in items))
+    ordered = [i for t in tools for i in items if i.finding.tool == t]
+    for place, note in enumerate(ordered):
+        listed = [i for i in ordered[:place] if _can_match(note.finding, i.finding)]
+        if listed:
+            asks.append((note, listed[:MAX_LISTED]))
+    asks.sort(key=lambda ask: ORDER[ask[0].finding.tool_severity])
+    end = time.monotonic() + COMPARE_SECONDS
+    with ThreadPoolExecutor(COMPARE_AT_ONCE) as pool:
+        said = list(pool.map(lambda ask: _which(*ask, config_path, end), asks[:MAX_QUESTIONS]))
+    home: dict[int, int] = {}
+
+    def root(number: int) -> int:
+        while number in home:
+            number = home[number]
+        return number
+
+    for (note, _), number in zip(asks, said, strict=False):
+        if number and root(number) != root(note.number):
+            home[root(note.number)] = root(number)
+    groups: dict[int, set[int]] = {}
+    for item in items:
+        groups.setdefault(root(item.number), set()).add(item.number)
+    return [(numbers, "") for numbers in groups.values() if len(numbers) > 1], None not in said
+
+
+def _which(note: ReviewedFinding, listed: list[ReviewedFinding], config_path: str, end: float) -> int | None:
+    """The number of the same problem in the list, 0 if it is new, or None if nobody answered."""
+
+    def text(item: ReviewedFinding) -> str:
+        return f"{item.finding.file}: {item.finding.title[:260]}"
+
+    rows = "\n".join(f"{n}. {text(i)}" for n, i in enumerate(listed, 1))
+    question = (
+        f"A list of security problems of one app:\n{rows}\n\nNew note: {text(note)}\n\n"
+        "Which number of the list is the same problem as the new note? "
+        "Answer with the number only, or 0 if none is."
+    )
+    answer: list[int] = [_answers[question]] if question in _answers else []
+
+    def read(reply: str) -> None:
+        numbers = {int(n) for n in re.findall(r"\d+", reply)}
+        if len(numbers) == 1 and (number := numbers.pop()) <= len(listed):
+            answer.append(number)
+            done.set()
+
+    while not answer and (left := end - time.monotonic()) > 5:
+        done = Event()
+        _turn(
+            "comparer", "You compare notes from security tools. Answer with one number and nothing else.",
+            question, [], done, config_path, read, min(QUESTION_SECONDS, left), (0,),
+        )
+    if not answer:
+        return None
+    if len(_answers) > 5000:
+        _answers.clear()
+    _answers[question] = answer[0]
+    return listed[answer[0] - 1].number if answer[0] else 0
 
 
 def _only_from(line: str, same: list[ReviewedFinding]) -> bool:
@@ -131,8 +227,6 @@ def _only_from(line: str, same: list[ReviewedFinding]) -> bool:
     said = " ".join(f"{i.finding.title} {i.finding.fix} {i.finding.file} {i.finding.line}" for i in same).lower()
     return bool(line) and all(word.strip(".,:;'\"`()").lower() in said for word in line.split() if re.search(r"\d", word))
 
-
-Groups = list[tuple[set[int], str]]
 
 
 class _Sheet:
@@ -180,26 +274,37 @@ _RULES = (
 
 
 def _ask_same(group: list[ReviewedFinding], config_path: str) -> Groups | None:
-    rows, known = "\n".join(map(_row, group)), {i.number for i in group}
-    compared = _Sheet(known)
-    other = Path(config_path).with_name(COMPARER)
-    if other.is_file():
-        _turn(
-            "comparer", "You compare notes from different security tools. Answer only with JSON.",
-            f'{_RULES}{rows}\n\nAnswer only with JSON, like this: {{"groups": [[1, 2]], "lines": ["..."]}}',
-            [], compared.done, str(other), compared.read, COMPARE_SECONDS, COMPARE_STARTS,
-        )
-        if compared.answered:
-            return _press(compared.groups, rows, known, config_path)
-    # No comparer, or it never answered: the one with hands does both things.
-    return _press(None, rows, known, config_path)
+    rows = "\n".join(map(_row, group))
+    return _press(f"{_RULES}{rows}", {i.number for i in group}, config_path)
 
 
-def _press(compared: Groups | None, rows: str, known: set[int], config_path: str) -> Groups | None:
-    """The model with hands writes the groups in the list. What was compared is never lost."""
+_lines: dict[str, Groups] = {}
 
-    if compared == []:
-        return []
+
+def _write_lines(items: list[ReviewedFinding], groups: Groups, config_path: str) -> tuple[Groups, bool]:
+    """The comparer decided what is the same. The hands only write one line for each group."""
+
+    wanted = {n for numbers, _ in groups for n in numbers}
+    rows = "\n".join(_row(i) for i in items if i.number in wanted)
+    sent = json.dumps([sorted(numbers) for numbers, _ in groups])
+    question = (
+        "Read the notebook.\nThe notes of each group tell the same problem in the words of different tools.\n"
+        "Send the same groups, and for each one a line that has every detail of its notes and adds nothing new.\n"
+        "Example: 'Error in funds' and 'Error in funds and payment' become 'Error in funds and payment'.\n\n"
+        f"{rows}\n\nGroups: {sent}"
+    )
+    written = _lines[question] if question in _lines else _press(question, wanted, config_path)
+    if written is not None:
+        if len(_lines) > 500:
+            _lines.clear()
+        _lines[question] = written
+    lines = {frozenset(numbers): line for numbers, line in written or []}
+    return [(numbers, lines.get(frozenset(numbers), "")) for numbers, _ in groups], written is not None
+
+
+def _press(message: str, known: set[int], config_path: str) -> Groups | None:
+    """Ask the model with hands, until it presses the button or the time is over."""
+
     sheet = _Sheet(known)
 
     @tool(min_scope="READ_ONLY", idempotent=True)
@@ -208,19 +313,12 @@ def _press(compared: Groups | None, rows: str, known: set[int], config_path: str
 
         return sheet.check(groups, lines)
 
-    message = f"{_RULES}{rows}"
-    if compared:
-        draft = json.dumps({"groups": [sorted(n) for n, _ in compared], "lines": [line for _, line in compared]})
-        message = (
-            "Read the notebook.\nA colleague compared these notes and found the groups below. Take out a group only "
-            f"if its notes are clearly different problems, and send the rest.\n\n{rows}\n\nGroups: {draft}"
-        )
     _turn(
         "hands",
         f"You keep the list of a security report. Call the function submit_groups once. It is the only function.\n{_TASK}",
         message, [submit_groups], sheet.done, config_path, sheet.read, HANDS_SECONDS, HANDS_STARTS,
     )
-    return sheet.groups if sheet.answered else compared
+    return sheet.groups if sheet.answered else None
 
 
 def pile(findings: list) -> list[ReviewedFinding]:

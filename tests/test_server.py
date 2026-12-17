@@ -127,22 +127,28 @@ def test_the_same_address_without_a_cookie_counts_as_one(tmp_path):
     gate.set()
 
 
-def test_the_ai_tries_again_when_nobody_is_waiting(tmp_path, monkeypatch):
+def test_the_report_is_out_at_once_and_the_ai_improves_it(tmp_path, monkeypatch):
     monkeypatch.setattr("check_audit.jobs.REST_SECONDS", 0)
-    tries = []
+    seen, go = [], threading.Event()
 
     def later(results):
-        tries.append(1)
-        return None if len(tries) < 2 else [results[0].model_copy(update={"summary": "joined"})]
+        seen.append(results[0].summary)
+        go.wait(5)
+        return [results[0].model_copy(update={"summary": f"try {len(seen)}"})], len(seen) >= 3
 
     result = CheckResult(check="secrets", outcome="pass", summary="repeated")
-    app = create_app(lambda *_: Report([result], joined=False), tmp_path, later)
-    client = TestClient(app)
-    job_id = client.post("/api/audits", data={"repo": REPO, "goals": ["gitleaks.other"]}).json()["id"]
-    assert finish(client, job_id)["joined"] is False
-    for _ in range(200):
+    client = TestClient(create_app(lambda *_: Report([result], joined=False), tmp_path, later))
+    send = {"data": {"repo": REPO, "goals": ["gitleaks.other"]}}
+    job_id = client.post("/api/audits", **send).json()["id"]
+    first = finish(client, job_id)
+    assert first["joined"] is False and "raw" not in first
+    # The AI is busy with the first report, and the next project does not wait for it.
+    time.sleep(1.2)
+    assert finish(client, client.post("/api/audits", **send).json()["id"])["state"] == "done"
+    go.set()
+    for _ in range(100):
         job = client.get(f"/api/audits/{job_id}").json()
         if job["joined"]:
             break
         time.sleep(0.1)
-    assert job["results"][0]["summary"] == "joined" and len(tries) == 2
+    assert job["joined"] and seen[0] == "repeated" and set(seen) == {"repeated"}
