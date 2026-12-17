@@ -45,7 +45,7 @@ Any OpenMinion provider works, for example `check-configure --provider openai --
 pip install -e '.[dev]' && pytest
 ```
 
-They need no key. Eight of them run the real OpenMinion loop against a scripted model on localhost. Tests that need Docker are skipped if `docker/build.sh` was not run.
+They need no key. Seven of them run the real OpenMinion loop against a scripted model on localhost. Tests that need Docker are skipped if `docker/build.sh` was not run.
 
 With a key, `python evals/join.py .openminion/agents.json oss-20b` asks the real model to find three repeated pairs among ten warnings.
 

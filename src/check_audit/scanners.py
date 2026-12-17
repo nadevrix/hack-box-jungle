@@ -93,10 +93,9 @@ def run_docker(
             "-v", f"{project.resolve()}:/project:ro", "-v", f"{RULES}:/rules:ro",
             "-w", "/project", "check-tools:0.2.0", *mapped,
         ], project)
-    except ScanError:
+    finally:
         # Killing the command does not stop the container.
         run_capped(["docker", "rm", "-f", name], timeout=60)
-        raise
 
 
 def read_json(text: str, tool: str):

@@ -133,6 +133,7 @@ def test_finds_how_to_start_javascript(tmp_path):
     assert project("c", scripts={"start": "node server.js"}).command[-1] == "exec node server.js"
     assert project("d", scripts={"start": "node a.js; curl evil"}).kind == "none"
     assert project("e", scripts={"start": "node server.js"}).kind == "none"  # that file has to be built first
+    assert project("f", scripts={"start": "node ../../../../../../../../etc/hostname"}).kind == "none"
 
 
 def test_npm_sees_only_plain_versions(tmp_path):

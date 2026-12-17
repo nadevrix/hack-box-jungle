@@ -135,12 +135,20 @@ def node_plan(project: Path) -> Plan:
             run = f"{tools}/next build{webpack} && exec {tools}/next start -H 127.0.0.1 -p 8000"
         elif "vite" in names:
             run = f"{tools}/vite build --outDir /tmp/dist && exec {tools}/vite preview --outDir /tmp/dist --host 127.0.0.1 --port 8000 --strictPort"
-        elif server and any((path.parent / f"{server[1]}{end}").is_file() for end in ("", ".js", "/index.js")):
+        elif server and _inside(project, path.parent / server[1]):
             run = f"exec node {server[1]}"
         else:
             continue
         return Plan("web", ["sh", "-c", run], str(path.relative_to(project)), node=True, folder=folder)
     return Plan("none")
+
+
+def _inside(project: Path, wanted: Path) -> bool:
+    """Is it a file of this project? Never look anywhere else on the disk."""
+
+    root = project.resolve()
+    tries = (Path(f"{wanted}{end}").resolve() for end in ("", ".js", "/index.js"))
+    return any(file.is_relative_to(root) and file.is_file() for file in tries)
 
 
 def _package(path: Path) -> dict:
@@ -393,8 +401,9 @@ class Running:
                 json.dumps(hints[:40]), timeout=240,
             )
         except subprocess.TimeoutExpired as exc:
-            _docker("rm", "-f", f"{self._name}-see")  # killing the command does not stop the container
             raise ScanError("The outside test ran out of time.") from exc
+        finally:
+            _docker("rm", "-f", f"{self._name}-see")  # killing the command does not stop the container
         try:
             return json.loads(done.stdout)
         except json.JSONDecodeError as exc:
@@ -412,8 +421,9 @@ class Running:
                 "sh", "-c", script + " >/dev/null 2>&1; cat /tmp/o.json", "knife", *args, timeout=240,
             )
         except subprocess.TimeoutExpired as exc:
-            _docker("rm", "-f", f"{self._name}-see")  # killing the command does not stop the container
             raise ScanError("The outside test ran out of time.") from exc
+        finally:
+            _docker("rm", "-f", f"{self._name}-see")  # killing the command does not stop the container
         if done.returncode != 0:
             raise ScanError("The outside test did not finish.")
         return done.stdout

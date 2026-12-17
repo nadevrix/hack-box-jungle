@@ -75,7 +75,12 @@ def _clone(url: str, dest: Path, *extra: str, timeout: int = CLONE_TIMEOUT) -> N
         raise IntakeError("Could not download that repo. Is it public?")
     if not extra:
         # Count before anything is unpacked: a small download can hold huge files.
-        rows = _git("-C", str(dest), "ls-tree", "-r", "-l", "HEAD", home=dest).stdout.splitlines()
+        if _git("-C", str(dest), "rev-parse", "--verify", "--quiet", "HEAD", home=dest).returncode != 0:
+            raise IntakeError("That repo is empty.")
+        listed = _git("-C", str(dest), "ls-tree", "-r", "-l", "-z", "HEAD", home=dest)
+        if listed.returncode != 0:
+            raise IntakeError(_TOO_LARGE)
+        rows = [row for row in listed.stdout.split("\0") if row]
         sizes = [row.split("\t")[0].split()[-1] for row in rows]
         if len(rows) > MAX_FILES or sum(int(size) for size in sizes if size.isdigit()) > MAX_BYTES:
             raise IntakeError(_TOO_LARGE)
