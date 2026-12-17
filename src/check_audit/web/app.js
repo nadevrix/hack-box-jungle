@@ -289,7 +289,7 @@ function message(title, text, face, name) {
   page("answer none_", h("section", { className: "reveal none_" }, img(face), h("div", {}, name ? h("p", { className: "name" }, name) : null, h("h1", {}, title), h("p", {}, text), button(t.again, "/"))));
 }
 function showReport(job) {
-  const key = JSON.stringify([lang, job.id, job.state]);
+  const key = JSON.stringify([lang, job.id, job.state, job.joined]);
   if (key === drawn) return;
   drawn = key;
   if (job.state === "gone") return message(t.goneTitle, t.goneText, "explorer");
@@ -298,12 +298,12 @@ function showReport(job) {
   const kind = outcome(job);
   const all = reviews(job);
   const count = (...levels) => all.filter((r) => levels.includes(r.severity)).length;
-    const title = { fail: t.failTitle(serious(job)), review: t.reviewTitle, pass: t.passTitle, none_: t.noneTitle }[kind];
+  const title = { fail: t.failTitle(serious(job)), review: t.reviewTitle, pass: t.passTitle, none_: t.noneTitle }[kind];
   const text = { fail: t.failText, review: t.reviewText, pass: t.passText, none_: t.noneText }[kind];
   page(`answer ${kind}`,
     h("section", { className: `reveal ${kind}` }, img(FACE[kind]), h("div", {}, h("p", { className: "name" }, job.name), h("h1", {}, title), h("p", {}, text))),
     h("div", { className: "workbench" },
-      h("div", {}, unseen(job), job.results.map((r) => h("section", { className: "box" },
+      h("div", {}, job.joined === false ? h("section", { className: "note unseen", role: "status" }, h("h3", {}, t.lateTitle), h("p", {}, t.lateText)) : null, unseen(job), job.results.map((r) => h("section", { className: "box" },
         h("header", {}, img(ANIMAL[r.check]), h("h2", {}, t.packs[r.check][0]), h("span", { className: `stamp ${r.outcome}` }, t[r.outcome])),
         h("ul", { className: "ran" }, r.goals.map((g) => h("li", { className: g.state, title: g.note }, bold(g.tool), ` ${t.goals[g.goal][0]}: ${g.state === "ran" ? g.found : t[g.state === "failed" ? "not_checked" : "not_needed"]}`))),
         r.items.map((item) => found(item, r.check)), r.items.length ? null : r.summary ? h("p", { className: "note" }, t.why[r.summary] ?? r.summary) : r.outcome === "pass" ? h("p", { className: "note" }, t.empty) : null,
@@ -334,8 +334,9 @@ async function tick() {
     if (path !== location.pathname) return;
     if (active(job)) return go("/line");
     showReport(job);
+    if (job.joined === false) timer = setTimeout(tick, 30000);
   }
-  if (mine.jobs.some(active) || path === "/line") timer = setTimeout(tick, 2500);
+  if (mine.jobs.some(active) || path === "/line") clearTimeout(timer), timer = setTimeout(tick, 2500);
 }
 function route() {
   clearTimeout(timer);

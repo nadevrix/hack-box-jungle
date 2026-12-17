@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 MAX_WAITING = 20
 MAX_EACH = 2  # projects of one visitor in the line at the same time
 KEEP = 200
+Later = Callable[[list[CheckResult]], list[CheckResult] | None]
+MAX_TRIES = 12
+REST_SECONDS = 300
 Work = Callable[["Job", str, Callable[[str | CheckResult], None]], Report]
 
 
@@ -44,11 +47,14 @@ class Job(BaseModel):
     finished: float | None = None
     results: list[CheckResult] = []
     unread: dict[str, int] = {}
+    joined: bool = True  # False while the AI still has to join the repeated lines
+    tries: int = 0
 
 
 class Line:
-    def __init__(self, work: Work, folder: Path) -> None:
-        self._work, self._folder = work, folder
+    def __init__(self, work: Work, folder: Path, later: Later | None = None) -> None:
+        self._work, self._folder, self._later = work, folder, later
+        self._rest = 0.0  # no second tries before this moment
         folder.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, Job] = {}
         self._sources: dict[str, str] = {}
@@ -108,7 +114,11 @@ class Line:
 
     def _run(self) -> None:
         while True:
-            job = self._jobs[self._queue.get()]
+            try:
+                job = self._jobs[self._queue.get(timeout=5)]
+            except queue.Empty:
+                self._try_again()
+                continue
             source = self._sources.pop(job.id)
             job.state = "running"
 
@@ -120,7 +130,7 @@ class Line:
 
             try:
                 report = self._work(job, source, step)
-                job.results, job.unread = report.results, report.unread
+                job.results, job.unread, job.joined = report.results, report.unread, report.joined
                 job.state = "done"
             except IntakeError as exc:
                 job.state, job.message = "refused", str(exc)
@@ -130,7 +140,30 @@ class Line:
                 job.message = "Something failed on our side. Nothing was decided about your project."
             finally:
                 job.step, job.finished = "", time.time()
-                try:
-                    (self._folder / f"{job.id}.json").write_text(job.model_dump_json(), "utf-8")
-                except (OSError, ValueError):
-                    log.exception("Audit %s could not be saved", job.id)  # the line must go on
+                self._save(job)
+
+    def _save(self, job: Job) -> None:
+        try:
+            (self._folder / f"{job.id}.json").write_text(job.model_dump_json(), "utf-8")
+        except (OSError, ValueError):
+            log.exception("Audit %s could not be saved", job.id)  # the line must go on
+
+    def _try_again(self) -> None:
+        """Nobody is waiting: ask the AI again about a report that still has repeated lines."""
+
+        if self._later is None or time.monotonic() < self._rest:
+            return
+        late = [j for j in self._jobs.values() if j.state == "done" and not j.joined and j.tries < MAX_TRIES]
+        if not late:
+            return
+        job = min(late, key=lambda j: (j.tries, j.created))
+        job.tries += 1
+        try:
+            results = self._later(job.results)
+        except Exception:
+            log.exception("Audit %s could not be joined", job.id)
+            results = None
+        if results is not None:
+            job.results, job.joined = results, True
+        self._save(job)
+        self._rest = time.monotonic() + REST_SECONDS if results is None else 0.0

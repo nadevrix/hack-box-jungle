@@ -125,3 +125,24 @@ def test_the_same_address_without_a_cookie_counts_as_one(tmp_path):
     codes = [TestClient(app, client=("127.0.0.1", 1)).post("/api/audits", **send) for _ in range(3)]
     assert [c.status_code for c in codes] == [202, 202, 429] and "place" not in codes[0].json()
     gate.set()
+
+
+def test_the_ai_tries_again_when_nobody_is_waiting(tmp_path, monkeypatch):
+    monkeypatch.setattr("check_audit.jobs.REST_SECONDS", 0)
+    tries = []
+
+    def later(results):
+        tries.append(1)
+        return None if len(tries) < 2 else [results[0].model_copy(update={"summary": "joined"})]
+
+    result = CheckResult(check="secrets", outcome="pass", summary="repeated")
+    app = create_app(lambda *_: Report([result], joined=False), tmp_path, later)
+    client = TestClient(app)
+    job_id = client.post("/api/audits", data={"repo": REPO, "goals": ["gitleaks.other"]}).json()["id"]
+    assert finish(client, job_id)["joined"] is False
+    for _ in range(200):
+        job = client.get(f"/api/audits/{job_id}").json()
+        if job["joined"]:
+            break
+        time.sleep(0.1)
+    assert job["results"][0]["summary"] == "joined" and len(tries) == 2

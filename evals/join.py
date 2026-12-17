@@ -55,6 +55,9 @@ items = pile(found)
 names = {i.number: i.finding.rule for i in items}
 started = time.time()
 answer = _ask_same(items, sys.argv[1])
+if answer is None:
+    print(f"{sys.argv[2]}: nobody answered in {round(time.time() - started)} s")
+    raise SystemExit(1)
 got = {frozenset(names[n] for n in group) for group, _ in answer}
 print(f"{sys.argv[2]}: {len(got & RIGHT)} of {len(RIGHT)} pairs joined, {len(got - RIGHT)} wrong, {round(time.time() - started)} s")
 for group in sorted(map(sorted, got)):

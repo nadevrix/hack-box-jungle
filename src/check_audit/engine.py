@@ -25,6 +25,7 @@ Reviewer = Callable[[Finding, Path, set[str]], Review]
 class Report:
     results: list[CheckResult]
     unread: dict[str, int] = field(default_factory=dict)
+    joined: bool = True  # False when the AI did not answer and the list still has repeated lines
 
 
 @dataclass
@@ -32,7 +33,7 @@ class Minds:
     """The jobs of the AI. Each one can be missing, and the report still comes out."""
 
     judge: Reviewer | None = None
-    join: Callable[[list[ReviewedFinding]], list[ReviewedFinding]] | None = None
+    join: Callable[[list[ReviewedFinding]], tuple[list[ReviewedFinding], bool]] | None = None
 
 
 def minds_for(config_path: str, model_name: str, *, judge: bool = False) -> Minds:
@@ -117,10 +118,10 @@ def audit(
             progress(_settle(result.model_copy(deep=True), [_plain(i) for i in pile(found)]))
 
         items = pile(everything)
-        use_ai = not no_list
+        use_ai, joined = not no_list, True
         if use_ai and minds.join and items:
             progress("join|")
-            items = minds.join(items)
+            items, joined = minds.join(items)
         judged = 0
         doubtful = [i for i in items if not i.finding.fact]
         for item in items:
@@ -139,7 +140,25 @@ def audit(
         items.sort(key=lambda i: (ORDER[i.review.severity], i.number))
         for result in results:
             _settle(result, [i for i in items if GOALS[i.finding.goal].pack == result.check])
-    return Report(results, unread(files) if "code" in packs else {})
+    return Report(results, unread(files) if "code" in packs else {}, joined)
+
+
+def join_later(results: list[CheckResult], minds: Minds) -> list[CheckResult] | None:
+    """Ask the AI again about a finished report. None means that it did not answer this time."""
+
+    if minds.join is None:
+        return None
+    items = [item.model_copy(deep=True) for result in results for item in result.items]
+    ready = [i for i in items if i.also]
+    items, joined = minds.join([i for i in items if not i.also])
+    if not joined:
+        return None
+    items += ready
+    items.sort(key=lambda i: (ORDER[i.review.severity], i.number))
+    return [
+        _settle(result.model_copy(deep=True), [_plain(i) for i in items if GOALS[i.finding.goal].pack == result.check])
+        for result in results
+    ]
 
 
 def _covered(finding: Finding, hidden: set[str]) -> Finding:

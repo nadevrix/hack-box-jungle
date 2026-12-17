@@ -4,9 +4,9 @@ import string
 import pytest
 
 from check_audit.catalog import GOALS, files_of, run_goal, useful
-from check_audit.engine import Minds, audit
+from check_audit.engine import Minds, audit, join_later
 from check_audit.intake import IntakeError, fetch
-from check_audit.models import Finding, Review
+from check_audit.models import Finding, Review, CheckResult, ReviewedFinding
 from check_audit.notebook import pile
 from check_audit.report import to_markdown
 from check_audit.scanners import ScanError, scan_secrets, run_local
@@ -141,3 +141,26 @@ def test_only_what_fits_the_project_is_offered():
     web = useful(["web/package.json", "web/src/a.tsx", "contract/a.gno"])
     assert (web["semgrep-web"], web["bandit"], web["hadolint"], web["start"]) == ("yes", "no", "no", "yes")
     assert useful(["app.py", "Dockerfile"])["start"] == "yes"
+
+
+def test_a_finished_report_can_be_joined_later():
+    def item(number, tool, goal, pack_file):
+        found = Finding(id="", tool=tool, rule="r", title=tool, file=pack_file, line=1, tool_severity="medium", goal=goal)
+        return ReviewedFinding(
+            finding=found, number=number, lines=[1],
+            review=Review(verdict="unreviewed", severity="medium", reason="", reviewed_by=tool),
+        )
+
+    results = [
+        CheckResult(check="code", outcome="review", summary="", items=[item(1, "Bandit", "bandit", "app.py")]),
+        CheckResult(check="outside", outcome="review", summary="", items=[item(2, "Wapiti", "wapiti", "/ping")]),
+    ]
+
+    def join(items):
+        items[0].also, items[0].joined = [items[1].finding], "One problem"
+        return items[:1], True
+
+    after = join_later(results, Minds(join=join))
+    assert [len(r.items) for r in after] == [1, 0] and after[0].items[0].joined == "One problem"
+    assert join_later(results, Minds(join=lambda items: (items, False))) is None
+    assert [len(r.items) for r in results] == [1, 1]

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 REQUEST_SECONDS = 420
+COMPARER = "comparer.json"  # notebook.py looks for it next to the main config
 
 
 def write_config(path: Path, provider: str, model: str, base_url: str = "") -> None:
@@ -47,6 +48,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="check-configure", description=__doc__)
     parser.add_argument("--provider", default="cortensor-portal")
     parser.add_argument("--model", default="gemma4")
+    parser.add_argument("--comparer", default="", help="a second model that compares the notes, such as gemma4")
     parser.add_argument("--path", type=Path, default=Path(".openminion/agents.json"))
     parser.add_argument("--base-url", default="", help="only to measure through a local proxy")
     args = parser.parse_args()
@@ -56,6 +58,16 @@ def main() -> int:
         print(exc, file=sys.stderr)
         return 2
     print(f"Saved {args.path} ({args.provider}, {args.model}). The key stays in the environment.")
+    second = args.path.with_name(COMPARER)
+    if args.comparer:
+        try:
+            write_config(second, args.provider, args.comparer, args.base_url)
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        print(f"Saved {second} ({args.provider}, {args.comparer}). It compares, and {args.model} writes the list.")
+    else:
+        second.unlink(missing_ok=True)
     return 0
 
 

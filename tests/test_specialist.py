@@ -51,7 +51,7 @@ class Model:
 def scripted(tmp_path, monkeypatch):
     servers = []
 
-    def start(submit):
+    def start(submit, name="agents.json"):
         model = Model(submit)
 
         class Handler(BaseHTTPRequestHandler):
@@ -89,7 +89,7 @@ def scripted(tmp_path, monkeypatch):
         monkeypatch.setenv("CORTENSOR_API_KEY", "not-a-real-key")
         monkeypatch.setenv("OPENMINION_HOME", str(tmp_path / "home"))
         monkeypatch.setenv("OPENMINION_DATA_ROOT", str(tmp_path / "data"))
-        config = tmp_path / "agents.json"
+        config = tmp_path / name
         write_config(
             config, "cortensor-portal", "gemma4",
             f"http://127.0.0.1:{server.server_port}/v1",
@@ -161,7 +161,7 @@ def notes():
 def test_the_ai_joins_two_sentences_and_nothing_is_lost(scripted):
     model, config = scripted({})
     model.answers = {"submit_groups": [{"groups": [[1, 9]], "lines": ["x"]}, {"groups": [[1, 2]], "lines": ["Tag latest is used, and it is prone to errors"]}]}
-    items = join_same(notes(), config)
+    items, _ = join_same(notes(), config)
     assert len(items) == 2 and items[0].joined == "Tag latest is used, and it is prone to errors"
     assert {items[0].finding.title, items[0].also[0].title} == {"':latest' tag used", "Using latest is prone to errors"}
 
@@ -169,14 +169,14 @@ def test_the_ai_joins_two_sentences_and_nothing_is_lost(scripted):
 def test_a_joined_line_cannot_bring_a_number_nobody_said(scripted):
     model, config = scripted({})
     model.answers = {"submit_groups": [{"groups": [[1, 2]], "lines": ["Tag latest has CVE-2020-1234"]}]}
-    items = join_same(notes(), config)
+    items, _ = join_same(notes(), config)
     assert len(items) == 2 and items[0].joined == ""
 
 
 def test_the_answer_is_not_held_by_another_question(scripted):
     model, config = scripted({})
     model.answers = {"submit_groups": [{"groups": [[1, 2]], "lines": ["Tag latest"]}]}
-    assert len(join_same(notes(), config)) == 2
+    assert len(join_same(notes(), config)[0]) == 2
     asked = [t["function"]["name"] for r in model.requests for t in r.get("tools", [])]
     assert "submit_output" not in asked and len(model.requests) == 1
 
@@ -184,5 +184,29 @@ def test_the_answer_is_not_held_by_another_question(scripted):
 def test_an_answer_written_as_text_is_not_lost(scripted):
     model, config = scripted({"operation": "submit_groups", "groups": [[1, 2], [3]], "lines": ["Tag latest is used", "Alone"]})
     model.as_text = True
-    items = join_same(notes(), config)
+    items, _ = join_same(notes(), config)
+    assert len(items) == 2 and items[0].joined == "Tag latest is used"
+
+
+def two_models(scripted):
+    draft = {"groups": [[1, 2]], "lines": ["Tag latest is used"]}
+    comparer, _ = scripted(draft, "comparer.json")
+    comparer.as_text = True
+    hands, config = scripted({})
+    return draft, comparer, hands, config
+
+
+def test_one_model_compares_and_the_other_one_presses(scripted):
+    draft, comparer, hands, config = two_models(scripted)
+    hands.answers = {"submit_groups": [draft]}
+    items, _ = join_same(notes(), config)
+    assert len(items) == 2 and items[0].joined == "Tag latest is used"
+    assert "submit_groups" not in json.dumps([r.get("tools", []) for r in comparer.requests])
+    assert "Tag latest is used" in json.dumps(hands.requests[0]["messages"])
+
+
+def test_what_was_compared_is_kept_when_the_hands_fail(scripted, monkeypatch):
+    monkeypatch.setattr("check_audit.notebook.HANDS_SECONDS", 4)
+    _, _, _, config = two_models(scripted)
+    items, _ = join_same(notes(), config)
     assert len(items) == 2 and items[0].joined == "Tag latest is used"

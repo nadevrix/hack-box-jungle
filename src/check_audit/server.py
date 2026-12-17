@@ -14,9 +14,9 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from .catalog import BLADES, GOALS, PACKS, languages, unread, useful
-from .engine import audit, minds_for
+from .engine import audit, join_later, minds_for
 from .intake import REPO_URL, IntakeError, peek
-from .jobs import Line, LineFull, TooMany, Work
+from .jobs import Later, Line, LineFull, TooMany, Work
 from .report import to_markdown
 from .scanners import clean_leftovers, run_docker, run_local
 
@@ -41,9 +41,9 @@ def _place(request: Request) -> str:
     return hashlib.sha256(_SALT + address.encode()).hexdigest()[:16] if address else ""
 
 
-def create_app(work: Work, data: Path) -> FastAPI:
+def create_app(work: Work, data: Path, later: Later | None = None) -> FastAPI:
     app = FastAPI(title="Hack Box Jungle", docs_url=None, redoc_url=None, openapi_url=None)
-    line = Line(work, data / "jobs")
+    line = Line(work, data / "jobs", later)
 
     @app.middleware("http")
     async def secure(request: Request, call_next):
@@ -61,7 +61,7 @@ def create_app(work: Work, data: Path) -> FastAPI:
 
     def view(job) -> dict:
         # The evidence stays here: logs and pages of a project are not for the browser.
-        hidden = {"owner": True, "place": True, "results": {"__all__": {"items": {"__all__": {"finding": {"evidence"}, "also": {"__all__": {"evidence"}}}}}}}
+        hidden = {"owner": True, "place": True, "tries": True, "results": {"__all__": {"items": {"__all__": {"finding": {"evidence"}, "also": {"__all__": {"evidence"}}}}}}}
         return {**job.model_dump(exclude=hidden), "ahead": line.ahead(job)}
 
     def find(job_id: str):
@@ -180,7 +180,7 @@ def main() -> None:
         return audit(source, job.goals, minds, run=runner, progress=progress)
 
     uvicorn.run(
-        create_app(work, Path(os.environ.get("CHECK_DATA", "data"))),
+        create_app(work, Path(os.environ.get("CHECK_DATA", "data")), lambda results: join_later(results, minds)),
         host=os.environ.get("CHECK_HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8000")),
     )
