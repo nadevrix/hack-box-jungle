@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import secrets as rnd
 import subprocess
@@ -302,28 +303,50 @@ class Running:
         self._closed = threading.Event()
         self._too_big = False
         self._watcher: threading.Thread | None = None
+        self._disk: str | None = None  # where Docker keeps its volumes
 
     def __enter__(self) -> "Running":
         return self  # nothing is made until somebody asks to start it
 
     def __exit__(self, *_: object) -> None:
-        self._closed.set()
-        try:
-            for name in (f"{self._name}-get", f"{self._name}-see", f"{self._name}-size", self._name):
-                _docker("rm", "-f", name)
-            if self._watcher:
-                self._watcher.join(90)  # so that it cannot start one more container on a volume we remove
-                _docker("rm", "-f", f"{self._name}-size")
-            if _docker("volume", "rm", "-f", self._name).returncode != 0:
-                log.warning("The volume %s was not removed. The next start removes it.", self._name)
-        except ScanError:
-            log.warning("Could not remove what %s left in Docker. The next start removes it.", self._name)
+        def gone(*args: str) -> bool:
+            """Each removal on its own, and more than once: a slow Docker must not leave a stranger's app running."""
 
-    def _measure(self) -> tuple[int, int] | None:
-        """Megabytes that the project wrote, and megabytes free on the disk under it. None if we cannot tell.
+            for _ in range(3):
+                try:
+                    if _docker(*args).returncode == 0:
+                        return True
+                except (ScanError, OSError):
+                    pass
+                time.sleep(1)
+            return False
+
+        # The project first, while the watcher still looks at it.
+        left = [name for name in (self._name, f"{self._name}-get", f"{self._name}-see") if not gone("rm", "-f", name)]
+        self._closed.set()
+        if self._watcher:
+            self._watcher.join(90)  # so that it cannot start one more container on a volume we remove
+        gone("rm", "-f", f"{self._name}-size")
+        if not gone("volume", "rm", "-f", self._name):
+            left.append("its volume")
+        if left:
+            log.warning("Not removed from Docker: %s. The next start removes them.", ", ".join(left))
+
+    def _free_mb(self) -> int | None:
+        """Megabytes free on the disk where Docker keeps its volumes. Asked from here: it costs nothing."""
+
+        try:
+            if self._disk is None:
+                self._disk = _docker("info", "-f", "{{.DockerRootDir}}").stdout.strip() or "/"
+            usage = os.statvfs(self._disk)
+            return usage.f_bavail * usage.f_frsize // 2**20
+        except (ScanError, OSError):
+            return None
+
+    def _measure(self) -> int | None:
+        """Megabytes that the project wrote. None if we cannot tell.
 
         A container of ours does it, never the project's own: there it could hide a folder from us.
-        The free space is the second look, because a file that is open and already deleted has no name to count.
         """
 
         name = f"{self._name}-size"
@@ -331,42 +354,56 @@ class Running:
             done = _docker(
                 "run", "--rm", "--name", name, "--network", "none", "--read-only", "--cap-drop", "ALL",
                 "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--pids-limit", "32", "--memory", "128m",
-                "-v", f"{self._name}:/v:ro", IMAGE, "sh", "-c", "du -sm /v | cut -f1; df -m --output=avail /v | tail -1",
+                "-v", f"{self._name}:/v:ro", IMAGE, "du", "-sm", "/v", timeout=45,
             )
-        except ScanError:
-            return None
+        except (ScanError, OSError, subprocess.TimeoutExpired):
+            return None  # a tree made to be slow to count is too big as well
         finally:
             try:
                 _docker("rm", "-f", name)  # killing the command does not stop the container
-            except ScanError:
+            except (ScanError, OSError):
                 pass
-        numbers = done.stdout.split()
-        if done.returncode != 0 or len(numbers) != 2 or not all(n.isdigit() for n in numbers):
-            return None
-        return int(numbers[0]), int(numbers[1])
+        size = done.stdout.split()
+        return int(size[0]) if done.returncode == 0 and size and size[0].isdigit() else None
 
     def _watch_disk(self) -> None:
-        """A JavaScript project builds in a real volume, and Docker cannot cap its size without root.
+        """A JavaScript project installs and builds in a real volume, and Docker cannot cap its size without root.
 
-        So we measure while the project runs, and stop it when it wrote too much or the disk is nearly
-        full. A measure that fails stops it too, and the stop is repeated until it is true.
+        So we look while it works. Every two seconds at the free space of the disk, which also sees a file
+        that is open and already deleted. Every fifteen at what the project wrote. Too much, or a measure
+        that fails, stops the project.
         """
 
-        while not self._closed.wait(DISK_SECONDS):
-            seen = self._measure()
-            if self._closed.is_set():
-                return  # the audit ended while we measured: nothing to stop
-            if seen and seen[0] <= MAX_DISK_MB and seen[1] >= MIN_FREE_MB:
-                continue
-            self._too_big = True
-            while not self._closed.wait(2):
+        counted = time.monotonic()
+        while not self._closed.wait(2):
+            free = self._free_mb()
+            fine = free is None or free >= MIN_FREE_MB
+            if fine and time.monotonic() - counted >= DISK_SECONDS:
+                size = self._measure()
+                counted = time.monotonic()
+                if self._closed.is_set():
+                    return  # the audit ended while we measured: nothing to stop
+                fine = size is not None and size <= MAX_DISK_MB
+            if not fine:
+                self._too_big = True
+                self._stop_project()
+                return
+
+    def _stop_project(self) -> None:
+        """Not done until Docker says that the project is stopped, in the install and in the run."""
+
+        while True:
+            alive = False
+            for name in (self._name, f"{self._name}-get"):
                 try:
-                    _docker("kill", self._name)
-                    if _docker("inspect", "-f", "{{.State.Running}}", self._name).stdout.strip() != "true":
-                        return
-                except ScanError:
-                    pass  # Docker is slow: try again
-            return
+                    _docker("kill", name)
+                    seen = _docker("inspect", "-f", "{{.State.Running}}", name)
+                    stopped = (seen.returncode == 0 and seen.stdout.strip() == "false") or "No such" in seen.stderr
+                    alive = alive or not stopped
+                except (ScanError, OSError):
+                    alive = True  # we do not know, so it is not stopped
+            if not alive or self._closed.wait(2):
+                return
 
     def start(self) -> Launch:
         if self._cannot:
@@ -397,8 +434,13 @@ class Running:
         if _docker("volume", "create", self._name).returncode != 0:
             raise ScanError("The container for running projects is not ready.")
         if plan.node:
+            # From the install on: npm writes in the same volume.
+            self._watcher = threading.Thread(target=self._watch_disk, name="jungle-disk", daemon=True)
+            self._watcher.start()
             clean, refused, lock = clean_package(self._project / plan.entry)
             failed = self._install_node(plan, clean, lock)
+            if self._too_big:
+                raise ScanError(TOO_BIG)
             if failed:
                 return Launch(plan, False, "install", failed)
             return self._note(self._run(plan), refused)
@@ -426,6 +468,7 @@ class Running:
                 timeout=INSTALL_SECONDS,
             )
         except subprocess.TimeoutExpired:
+            _docker("rm", "-f", f"{self._name}-get")  # killing the command does not stop the container
             return f"ERROR: installing took more than {INSTALL_SECONDS} seconds."
         if done.returncode in {125, 127}:
             raise ScanError("The container for running projects is not ready.")
@@ -450,6 +493,7 @@ class Running:
                     NODE_IMAGE, "sh", "-c", script, "npm", plan.folder, timeout=INSTALL_SECONDS,
                 )
             except subprocess.TimeoutExpired:
+                _docker("rm", "-f", f"{self._name}-get")  # killing the command does not stop the container
                 return f"ERROR: installing took more than {INSTALL_SECONDS} seconds."
         if done.returncode in {125, 127}:
             raise ScanError("The container for running projects is not ready.")
@@ -480,9 +524,6 @@ class Running:
         )
         if done.returncode != 0:
             raise ScanError("The container could not be started.")
-        if plan.node:
-            self._watcher = threading.Thread(target=self._watch_disk, name="jungle-disk", daemon=True)
-            self._watcher.start()
         limit = BUILD_SECONDS if plan.node else START_SECONDS if plan.kind == "web" else SCRIPT_SECONDS
         end = time.monotonic() + limit
         while time.monotonic() < end:
