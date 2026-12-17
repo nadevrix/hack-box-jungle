@@ -29,7 +29,7 @@ OUTSIDE_IMAGE = "check-outside:0.1.0"
 URL = "http://127.0.0.1:8000"
 INSTALL_SECONDS = 300
 START_SECONDS = 40
-BUILD_SECONDS = 240  # a JavaScript project is built before it starts
+BUILD_SECONDS = 360  # a JavaScript project is built before it starts
 SCRIPT_SECONDS = 20
 MAX_REQUIREMENTS = 200
 _SKIP = {"tests", "test", "docs", "examples", "node_modules", ".venv", "venv"}
@@ -129,10 +129,19 @@ def node_plan(project: Path) -> Plan:
         start = str(_table(data, "scripts").get("start", ""))
         server = re.fullmatch(r"(?:NODE_ENV=\w+ )?node ([\w./-]+)", start)
         if "next" in names:
-            # From version 16 on, Next.js builds with Turbopack, which cannot use our empty fonts.
+            # From version 16 on, Next.js builds with Turbopack. It cannot use our empty fonts, and some
+            # projects only build with one of the two. So the other way is tried before saying that it fails.
             old = re.match(r"\D*(\d+)", str(names["next"]))
-            webpack = "" if old and int(old[1]) < 16 else " --webpack"
-            run = f"{tools}/next build{webpack} && exec {tools}/next start -H 127.0.0.1 -p 8000"
+            build = f"{tools}/next build"
+            if not old or int(old[1]) >= 16:
+                ways = [f"{build} --webpack", build] if _uses_google_fonts(path.parent) else [build, f"{build} --webpack"]
+                build = f"{{ {ways[0]} || {{ echo '{_OTHER_WAY}' >&2; rm -rf .next; {ways[1]}; }}; }}"
+            # Webpack reads this file only with the right ending. It is our copy, so we can rename it.
+            rename = (
+                "if grep -qs 'export default' postcss.config.js; then "
+                "[ -f postcss.config.mjs ] && rm postcss.config.js || mv postcss.config.js postcss.config.mjs; fi; "
+            )
+            run = f"{rename}{build} && exec {tools}/next start -H 127.0.0.1 -p 8000"
         elif "vite" in names:
             run = f"{tools}/vite build --outDir /tmp/dist && exec {tools}/vite preview --outDir /tmp/dist --host 127.0.0.1 --port 8000 --strictPort"
         elif server and _inside(project, path.parent / server[1]):
@@ -141,6 +150,14 @@ def node_plan(project: Path) -> Plan:
             continue
         return Plan("web", ["sh", "-c", run], str(path.relative_to(project)), node=True, folder=folder)
     return Plan("none")
+
+
+_OTHER_WAY = "=== the other way to build"
+
+
+def _uses_google_fonts(folder: Path) -> bool:
+    files = [p for p in folder.rglob("*") if p.suffix in {".ts", ".tsx", ".js", ".jsx"} and "node_modules" not in p.parts]
+    return any("next/font/google" in p.read_text("utf-8", errors="replace") for p in files[:2000] if p.is_file())
 
 
 def _inside(project: Path, wanted: Path) -> bool:
@@ -273,6 +290,9 @@ class Running:
             except ScanError as exc:
                 self._cannot = str(exc)
                 raise
+            if not launch.started:
+                # Both ways to build failed. The first one is the way that fits the project.
+                launch.log = launch.log.partition(_OTHER_WAY)[0] or launch.log
             launch.log = mask(launch.log, self._hidden)[-6000:]
             self.launch = launch
         return self.launch
@@ -388,7 +408,7 @@ class Running:
         return _docker("exec", self._name, *check).returncode == 0
 
     def _log(self) -> str:
-        done = _docker("logs", "--tail", "200", self._name, limit=1_000_000)
+        done = _docker("logs", "--tail", "1500", self._name, limit=1_000_000)
         return done.stdout + done.stderr
 
     def probe(self, hints: list[str]) -> dict:
@@ -551,9 +571,11 @@ def crash_finding(launch: Launch, project: Path) -> Finding:
                     file, line = path.removeprefix("./"), int(number)
     closed = re.search(r"gaierror|EAI_AGAIN|ENOTFOUND|fonts\.g(?:oogleapis|static)|Failed to fetch|name resolution|Name or service not known|Network is unreachable", launch.log)
     outside = re.search(r"EROFS|(?:ENOENT|EACCES)[^\n]*(?:mkdir|open) '/(?!work)|Read-only file system", launch.log)
+    generated = re.search(r"@prisma/client|PrismaClient|prisma generate|\.prisma/", launch.log)
     missing = re.match(r"KeyError: '([A-Z][A-Z0-9_]+)'", last)
     advice = (
         "It uses another package of this same repo, and for now we only install one package at a time." if family
+        else "It uses Prisma, which downloads a program and writes code before the start. Our closed box does not do that, so we cannot tell if it starts." if generated
         else "It needs the internet to start, and our closed box has none. It may start fine on your computer." if closed
         else f"It needs the setting {missing[1]}, which we do not have. Write it in the README, and fail with a clear message." if missing
         else "It writes outside its own folder, and our closed box does not allow that. Read the folder from a setting." if outside
@@ -562,7 +584,7 @@ def crash_finding(launch: Launch, project: Path) -> Finding:
     return Finding(
         fix=advice, id="runs-1", tool="Docker", rule=f"{launch.step}-failed", title=last[:200], file=file,
         line=line,
-        tool_severity="low" if closed or family else "medium" if missing or outside else "high", evidence=launch.log,
+        tool_severity="low" if closed or family or generated else "medium" if missing or outside else "high", evidence=launch.log,
     )
 
 

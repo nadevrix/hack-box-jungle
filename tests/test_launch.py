@@ -181,3 +181,21 @@ def test_holes_in_what_a_library_brings_along_are_found(tmp_path):
     items = audit(str(root), ["osv"], Minds(), run=run_docker).results[0].items
     names = {i.finding.title.split()[0] for i in items}
     assert {"requests", "urllib3"} <= names
+
+
+def test_next_is_built_the_way_the_project_needs_first(tmp_path):
+    (tmp_path / "package.json").write_text('{"dependencies": {"next": "16.2.1"}}')
+    first = make_plan(tmp_path).command[-1]
+    assert first.index("next build ||") < first.index("--webpack")
+    (tmp_path / "layout.tsx").write_text('import { Geist } from "next/font/google"')
+    first = make_plan(tmp_path).command[-1]
+    assert first.index("--webpack ||") < first.index("rm -rf .next")
+    (tmp_path / "package.json").write_text('{"dependencies": {"next": "15.0.0"}}')
+    assert "--webpack" not in make_plan(tmp_path).command[-1]
+
+
+def test_our_box_is_not_a_fault_of_a_project_with_prisma(tmp_path):
+    write(tmp_path / "a", main_py="")
+    log = "Failed to type check.\n\n./lib/prisma.ts:1:10\nType error: Module '\"@prisma/client\"' has no exported member 'PrismaClient'.\n"
+    found = crash_finding(Launch(Plan("web", entry="package.json", node=True, folder="."), False, "run", log), tmp_path / "a")
+    assert found.tool_severity == "low" and "Prisma" in found.fix and "PrismaClient" in found.title
