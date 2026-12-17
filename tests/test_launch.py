@@ -6,10 +6,10 @@ import pytest
 
 from check_audit.engine import Minds, audit
 from check_audit.launch import (
-    IMAGE, Launch, Plan, clean_package, crash_finding, find_pages, make_plan, requirements, routes, wapiti,
+    IMAGE, Launch, Plan, Running, clean_package, crash_finding, find_pages, make_plan, requirements, routes, wapiti,
 )
 from check_audit.models import Review
-from check_audit.scanners import run_docker
+from check_audit.scanners import run_docker, store_network
 
 
 def write(root, **files):
@@ -75,7 +75,9 @@ def test_a_project_that_does_not_start_never_passes(tmp_path):
 
 
 @needs_docker
-def test_the_project_has_no_network_and_cannot_write_to_its_source(tmp_path):
+def test_the_project_has_no_network_and_cannot_write_to_its_source(tmp_path, monkeypatch):
+    names, clean = [], Running.__exit__
+    monkeypatch.setattr(Running, "__exit__", lambda self, *a: (names.append(self._name), clean(self, *a))[1])
     root = write(tmp_path / "a", main_py=(
         "import pathlib, socket\n"
         "try:\n    socket.create_connection(('1.1.1.1', 443), 3)\n    raise SystemExit('NETWORK')\n"
@@ -84,10 +86,8 @@ def test_the_project_has_no_network_and_cannot_write_to_its_source(tmp_path):
         "except OSError:\n    pass\n"
     ))
     assert audit(str(root), ["start"], shrug, run=run_docker).results[0].outcome == "pass"
-    left = subprocess.run(
-        ["docker", "ps", "-aq", "--filter", "name=jungle-"], capture_output=True, text=True, check=False
-    )
-    assert left.stdout == ""
+    left = subprocess.run(["docker", "ps", "-aq", "--filter", f"name={names[0]}"], capture_output=True, text=True, check=False)
+    assert len(names) == 1 and left.stdout == ""
 
 
 class Canned:
@@ -123,6 +123,8 @@ def test_finds_how_to_start_javascript(tmp_path):
     def project(name, **data):
         (tmp_path / name / "web").mkdir(parents=True)
         (tmp_path / name / "web" / "package.json").write_text(json.dumps(data))
+        if name != "e":
+            (tmp_path / name / "web" / "server.js").write_text("")
         return make_plan(tmp_path / name)
 
     vite = project("a", devDependencies={"vite": "^8.0.0"})
@@ -130,6 +132,7 @@ def test_finds_how_to_start_javascript(tmp_path):
     assert "next start" in project("b", dependencies={"next": "16.0.0"}).command[-1]
     assert project("c", scripts={"start": "node server.js"}).command[-1] == "exec node server.js"
     assert project("d", scripts={"start": "node a.js; curl evil"}).kind == "none"
+    assert project("e", scripts={"start": "node server.js"}).kind == "none"  # that file has to be built first
 
 
 def test_npm_sees_only_plain_versions(tmp_path):
@@ -156,3 +159,15 @@ def test_next_pages_are_read_from_the_folders(tmp_path):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("")
     assert set(routes(tmp_path)) == {"/cart", "/api/health", "/"}
+
+
+@needs_docker
+def test_installing_reaches_the_package_stores_and_nothing_else():
+    ask = (
+        "import os, urllib.request as u\n"
+        "for a in ('https://pypi.org/simple/pip/', 'https://example.com/', 'http://172.17.0.1/', 'https://1.1.1.1/'):\n"
+        "    try: print(u.urlopen(a, timeout=20).status)\n"
+        "    except OSError: print('closed')\n"
+    )
+    command = ["docker", "run", "--rm", *store_network(), IMAGE, "python", "-c", ask]
+    assert subprocess.run(command, capture_output=True, text=True, check=False).stdout.split() == ["200", "closed", "closed", "closed"]

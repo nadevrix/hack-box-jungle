@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .models import Finding
-from .scanners import ScanError, mask
+from .scanners import ScanError, mask, store_network
+from .shell import MAX_OUTPUT, run_capped
 
 IMAGE = "check-runner:0.1.0"
 NODE_IMAGE = "node:22-slim"
@@ -60,12 +61,9 @@ class Launch:
     log: str = ""
 
 
-def _docker(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def _docker(*args: str, timeout: int = 60, limit: int = MAX_OUTPUT) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
-            ["docker", *args], capture_output=True, text=True, errors="replace",
-            timeout=timeout, check=False,
-        )
+        return run_capped(["docker", *args], timeout=timeout, limit=limit)
     except FileNotFoundError as exc:
         raise ScanError("Docker is not installed.") from exc
 
@@ -137,7 +135,7 @@ def node_plan(project: Path) -> Plan:
             run = f"{tools}/next build{webpack} && exec {tools}/next start -H 127.0.0.1 -p 8000"
         elif "vite" in names:
             run = f"{tools}/vite build --outDir /tmp/dist && exec {tools}/vite preview --outDir /tmp/dist --host 127.0.0.1 --port 8000 --strictPort"
-        elif server:
+        elif server and any((path.parent / f"{server[1]}{end}").is_file() for end in ("", ".js", "/index.js")):
             run = f"exec node {server[1]}"
         else:
             continue
@@ -175,14 +173,37 @@ def clean_package(path: Path) -> tuple[dict, list[str], str]:
             else:
                 refused.append(package[:80])
     lock = path.with_name("package-lock.json")
-    text = lock.read_text("utf-8", errors="replace") if lock.is_file() and not refused else ""
-    rows = _table(_package(lock), "packages") if text else {}
-    safe = rows and all(
-        isinstance(row, dict) and not row.get("link")
-        and (not place or str(row.get("resolved", "https://registry.npmjs.org/")).startswith("https://registry.npmjs.org/"))
-        for place, row in rows.items()
-    )
-    return clean, refused, text if safe else ""
+    rows = _table(_package(lock), "packages") if lock.is_file() and not refused else {}
+    kept = {place: _lock_row(place, row) for place, row in rows.items()}
+    if not rows or "" not in rows or not all(kept.values()):
+        return clean, refused, ""
+    kept[""] = clean
+    return clean, refused, json.dumps({"name": "project", "version": "0.0.0", "lockfileVersion": 3, "packages": kept})
+
+
+_LOCK_FIELDS = ("version", "integrity", "bin", "engines", "os", "cpu", "libc", "dev", "optional", "devOptional", "peer", "inBundle")
+_LOCK_LISTS = ("dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta")
+
+
+def _lock_row(place: str, row: object) -> dict | None:
+    """One package of a lock file, written again with the fields we know. None if it is not from npm."""
+
+    if place == "":
+        return {"name": "project"}
+    if not isinstance(row, dict) or row.get("link") or not re.fullmatch(r"(node_modules/(@[\w.~-]+/)?[\w.~-]+/?)+", place):
+        return None
+    new = {name: row[name] for name in _LOCK_FIELDS if name in row}
+    address = str(row.get("resolved", ""))
+    if not address.startswith("https://registry.npmjs.org/") and not row.get("inBundle"):
+        return None
+    if address:
+        new["resolved"] = address
+    for name in _LOCK_LISTS:
+        if table := _table(row, name):
+            if name != "peerDependenciesMeta" and not all(isinstance(v, str) and _VERSION.fullmatch(v) for v in table.values()):
+                return None
+            new[name] = table
+    return new
 
 
 def requirements(project: Path) -> tuple[list[str], list[str]]:
@@ -206,6 +227,13 @@ def requirements(project: Path) -> tuple[list[str], list[str]]:
     return wanted[:MAX_REQUIREMENTS], refused
 
 
+# When our box is the problem, the project must not be blamed for it.
+_OUR_LIMITS = (
+    (r"ENOSPC|No space left|heap out of memory|ENOMEM|took more than \d+ seconds", "This project is too big for our closed box."),
+    (r"npm error (code )?(network|ETIMEDOUT|ECONNRESET|E403|E5\d\d)|ProxyError|ReadTimeoutError", "We could not download the packages of this project."),
+)
+
+
 class Running:
     """One project, installed and started. Use it with ``with``: it always cleans up."""
 
@@ -214,20 +242,31 @@ class Running:
         self._name = f"jungle-{rnd.token_hex(6)}"
         self.launch: Launch | None = None
         self.launch_node = False
+        self._cannot = ""  # why our side could not even try
 
     def __enter__(self) -> "Running":
         _docker("volume", "create", self._name)
         return self
 
     def __exit__(self, *_: object) -> None:
-        for name in (f"{self._name}-get", self._name):
+        for name in (f"{self._name}-get", f"{self._name}-see", self._name):
             _docker("rm", "-f", name)
         _docker("volume", "rm", "-f", self._name)
 
     def start(self) -> Launch:
+        if self._cannot:
+            raise ScanError(self._cannot)
         if self.launch is None:
-            self.launch = self._start()
-            self.launch.log = mask(self.launch.log, self._hidden)[-6000:]
+            try:
+                launch = self._start()
+                ours = next((text for sign, text in _OUR_LIMITS if re.search(sign, launch.log)), "")
+                if ours and not launch.started:
+                    raise ScanError(ours)
+            except ScanError as exc:
+                self._cannot = str(exc)
+                raise
+            launch.log = mask(launch.log, self._hidden)[-6000:]
+            self.launch = launch
         return self.launch
 
     def _start(self) -> Launch:
@@ -259,7 +298,7 @@ class Running:
         try:
             done = _docker(
                 "run", "--rm", "--name", f"{self._name}-get", "--read-only", "--tmpfs", "/tmp:size=512m",
-                *_LIMITS, "-v", f"{self._name}:/deps", IMAGE,
+                *store_network(), *_LIMITS, "-v", f"{self._name}:/deps", IMAGE,
                 "pip", "install", "--no-cache-dir", "--only-binary=:all:", "--no-input", "-q",
                 "--index-url", "https://pypi.org/simple", "--target", "/deps", "--", *packages,
                 timeout=INSTALL_SECONDS,
@@ -273,9 +312,9 @@ class Running:
     def _install_node(self, plan: Plan, clean: dict, lock: str) -> str:
         options = "--ignore-scripts --no-audit --no-fund --loglevel=error --registry=https://registry.npmjs.org/"
         script = (
-            'mkdir -p "/work/$1" && cp /in/* "/work/$1/" && cd "/work/$1" && '
+            'mkdir -p "/work/$1" && cp /in/* "/work/$1/" && cd "/work/$1" && export npm_config_cache=/work/.cache && '
             f"{{ [ -f package-lock.json ] && npm ci {options} || npm install --legacy-peer-deps {options}; }}; "
-            "code=$?; chmod -R a+rwX /work; exit $code"
+            "code=$?; rm -rf /work/.cache; chmod -R a+rwX /work; exit $code"
         )
         with tempfile.TemporaryDirectory(prefix="jungle-npm-") as folder:
             Path(folder).chmod(0o755)
@@ -285,7 +324,7 @@ class Running:
             try:
                 done = _docker(
                     "run", "--rm", "--name", f"{self._name}-get", "--read-only", "--tmpfs", "/tmp:size=512m",
-                    *_NODE_LIMITS, "-e", "HOME=/tmp", "-v", f"{self._name}:/work", "-v", f"{folder}:/in:ro",
+                    *store_network(), *_NODE_LIMITS, "-e", "HOME=/tmp", "-v", f"{self._name}:/work", "-v", f"{folder}:/in:ro",
                     NODE_IMAGE, "sh", "-c", script, "npm", plan.folder, timeout=INSTALL_SECONDS,
                 )
             except subprocess.TimeoutExpired:
@@ -312,6 +351,7 @@ class Running:
         ) if plan.node else 'cp -r /src/. /work/ && cd /work && exec "$@"'
         done = _docker(
             "run", "-d", "--name", self._name, "--network", "none", "--read-only",
+            "--log-driver", "local", "--log-opt", "max-size=5m", "--log-opt", "max-file=1", "--log-opt", "compress=false",
             "--user", "65534:65534", *where, "-e", "HOME=/tmp", "-e", "PORT=8000",
             "-v", f"{self._project.resolve()}:/src:ro",
             NODE_IMAGE if plan.node else IMAGE, "sh", "-c", inside, plan.folder or "run", *plan.command,
@@ -340,7 +380,7 @@ class Running:
         return _docker("exec", self._name, *check).returncode == 0
 
     def _log(self) -> str:
-        done = _docker("logs", "--tail", "200", self._name)
+        done = _docker("logs", "--tail", "200", self._name, limit=1_000_000)
         return done.stdout + done.stderr
 
     def probe(self, hints: list[str]) -> dict:
@@ -348,11 +388,12 @@ class Running:
 
         try:
             done = _docker(
-                "run", "--rm", "--network", f"container:{self._name}", "--read-only",
+                "run", "--rm", "--name", f"{self._name}-see", "--network", f"container:{self._name}", "--read-only",
                 "--user", "65534:65534", *_LIMITS, IMAGE, "python", "/opt/probe.py",
                 json.dumps(hints[:40]), timeout=240,
             )
         except subprocess.TimeoutExpired as exc:
+            _docker("rm", "-f", f"{self._name}-see")  # killing the command does not stop the container
             raise ScanError("The outside test ran out of time.") from exc
         try:
             return json.loads(done.stdout)
@@ -365,11 +406,13 @@ class Running:
 
         try:
             done = _docker(
-                "run", "--rm", "--network", f"container:{self._name}", "--read-only", "--tmpfs", "/tmp:size=128m",
+                "run", "--rm", "--name", f"{self._name}-see", "--network", f"container:{self._name}",
+                "--read-only", "--tmpfs", "/tmp:size=128m",
                 "--user", "65534:65534", *_LIMITS, OUTSIDE_IMAGE,
                 "sh", "-c", script + " >/dev/null 2>&1; cat /tmp/o.json", "knife", *args, timeout=240,
             )
         except subprocess.TimeoutExpired as exc:
+            _docker("rm", "-f", f"{self._name}-see")  # killing the command does not stop the container
             raise ScanError("The outside test ran out of time.") from exc
         if done.returncode != 0:
             raise ScanError("The outside test did not finish.")

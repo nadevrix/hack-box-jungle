@@ -60,7 +60,9 @@ def _level(text: str) -> str:
 def _bandit(out: str, project: Path) -> list[Finding]:
     return [
         Finding(
-            id="", tool="Bandit", rule=r["test_id"], title=r["issue_text"],
+            id="", tool="Bandit", rule=r["test_id"],
+            # These three print the password itself.
+            title="A password may be written in the code." if r["test_id"] in {"B105", "B106", "B107"} else r["issue_text"],
             file=clean_path(r["filename"]), line=r["line_number"], tool_severity=_level(r["issue_severity"]),
         )
         for r in read_json(out, "Bandit")["results"]
@@ -209,7 +211,7 @@ GOALS = {goal.id: goal for goal in [
         ("login", r"token|random"), ("network", r"tls|cors"),
     )),
     Goal("osv", "deps", "OSV-Scanner", _LOCKS, (
-        "osv-scanner", "scan", "source", "-r", ".", "--format", "json",
+        "osv-scanner", "scan", "source", "-r", ".", "--format", "json", "--no-resolve",
     ), _osv, frozenset({0, 1}), network=True),
     Goal("trivy-config", "devops", "Trivy", _DOCKER + r"|\.(tf|tf\.json)$|(^|/)(docker-compose|compose|k8s|kubernetes|helm|Chart)[\w./-]*\.ya?ml$", (
         "trivy", "config", "--quiet", "--format", "json", "--skip-check-update", "--skip-version-check", ".",

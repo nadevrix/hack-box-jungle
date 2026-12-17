@@ -18,7 +18,7 @@ from .engine import audit, minds_for
 from .intake import REPO_URL, IntakeError, peek
 from .jobs import Line, LineFull, TooMany, Work
 from .report import to_markdown
-from .scanners import run_docker, run_local
+from .scanners import clean_leftovers, run_docker, run_local
 
 COOKIE = "explorer"
 LOOKS_EACH_MINUTE = 12
@@ -172,6 +172,8 @@ def main() -> None:
     model = os.environ.get("CHECK_MODEL_NAME", "the configured model")
     runner = run_local if os.environ.get("CHECK_RUNNER") == "local" else run_docker
 
+    if runner is run_docker:
+        clean_leftovers()
     minds = minds_for(config, model)
 
     def work(job, source, progress):

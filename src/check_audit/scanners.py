@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import secrets as rnd
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 from .models import Finding
+from .shell import run_capped
 
 RULES = Path(__file__).parent / "rules"
 TIMEOUT = 180
@@ -26,14 +29,51 @@ def run_local(
 
     env = {"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent"}
     try:
-        return subprocess.run(
-            command, cwd=project, env=env, capture_output=True, text=True,
-            timeout=TIMEOUT, check=False,
-        )
+        return run_capped(command, cwd=project, env=env, timeout=TIMEOUT)
     except FileNotFoundError as exc:
         raise ScanError(f"{command[0]} is not installed.") from exc
     except subprocess.TimeoutExpired as exc:
         raise ScanError(f"{command[0]} ran out of time.") from exc
+
+
+_STORE = "jungle-store"
+_STORE_LOCK = threading.Lock()
+
+
+def store_network() -> list[str]:
+    """Docker options for a container that has to download: it reaches a short list of places only.
+
+    It sits in a network with no way out, next to a small proxy that knows the list (rules/store.py).
+    """
+
+    def docker(*args: str) -> subprocess.CompletedProcess[str]:
+        return run_capped(["docker", *args], timeout=60)
+
+    with _STORE_LOCK:
+        if docker("container", "inspect", "-f", "{{.State.Running}}", _STORE).stdout.strip() != "true":
+            docker("rm", "-f", _STORE)
+            docker("network", "create", "--internal", _STORE)
+            docker(
+                "create", "--name", _STORE, "--read-only", "--cap-drop", "ALL", "--user", "65534:65534",
+                "--security-opt", "no-new-privileges", "--memory", "128m", "--pids-limit", "256",
+                "-v", f"{RULES / 'store.py'}:/store.py:ro", "check-runner:0.1.0", "python", "/store.py",
+            )
+            docker("network", "connect", _STORE, _STORE)
+            if docker("start", _STORE).returncode != 0:
+                raise ScanError("The container for running projects is not ready.")
+    door = f"http://{_STORE}:3128"
+    return ["--network", _STORE, "-e", f"HTTPS_PROXY={door}", "-e", f"HTTP_PROXY={door}", "-e", f"https_proxy={door}"]
+
+
+def clean_leftovers() -> None:
+    """Remove what a stopped server left behind. Call it only before the line starts."""
+
+    for kind, flag in (("container", "-aq"), ("volume", "-q")):
+        words = ["ps", flag] if kind == "container" else ["volume", "ls", flag]
+        for start in ("scan-", "jungle-"):
+            names = run_capped(["docker", *words, "--filter", f"name=^{start}[0-9a-f]{{12}}"], timeout=60).stdout.split()
+            if names:
+                run_capped(["docker", kind, "rm", "-f", *names], timeout=120)
 
 
 def run_docker(
@@ -42,17 +82,21 @@ def run_docker(
     """Run a tool in a throwaway container: read-only, small limits, and no network by default."""
 
     mapped = [part.replace(str(RULES), "/rules") for part in command]
-    return run_local(
-        [
-            "docker", "run", "--rm", "--network", "bridge" if network else "none", "--read-only",
+    name = f"scan-{rnd.token_hex(6)}"
+    try:
+        return run_local([
+            "docker", "run", "--rm", "--name", name, "--log-driver", "none",
+            *(store_network() if network else ["--network", "none"]), "--read-only",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", "256", "--memory", "1200m", "--memory-swap", "1200m", "--cpus", "2",
             "--tmpfs", "/tmp:size=256m", "--user", "65534:65534",
             "-v", f"{project.resolve()}:/project:ro", "-v", f"{RULES}:/rules:ro",
             "-w", "/project", "check-tools:0.2.0", *mapped,
-        ],
-        project,
-    )
+        ], project)
+    except ScanError:
+        # Killing the command does not stop the container.
+        run_capped(["docker", "rm", "-f", name], timeout=60)
+        raise
 
 
 def read_json(text: str, tool: str):

@@ -14,7 +14,7 @@ from .intake import fetch
 from .launch import Running, crash_finding, find_pages, outside_findings, routes, wapiti
 from .models import CheckResult, Finding, GoalResult, Review, ReviewedFinding
 from .notebook import ORDER, join_same, pile
-from .scanners import Runner, ScanError, run_local, scan_secrets
+from .scanners import Runner, ScanError, mask, run_local, scan_secrets
 
 MAX_JUDGED = 8
 _NO_START = "We only know how to start Flask, FastAPI, Django, Next.js, Vite and simple Node servers."
@@ -104,7 +104,7 @@ def audit(
                             if goal.id == "start" and any(f.endswith("package.json") for f in files):
                                 note.state, note.note = "failed", _NO_START
                         else:
-                            rows = [r for r in rows if goal.blade_of(r.rule) in blades]
+                            rows = [_covered(r, hidden) for r in rows if goal.blade_of(r.rule) in blades]
                             note.found = len(rows)
                             found += rows
                     except ScanError as exc:
@@ -140,6 +140,13 @@ def audit(
         for result in results:
             _settle(result, [i for i in items if GOALS[i.finding.goal].pack == result.check])
     return Report(results, unread(files) if "code" in packs else {})
+
+
+def _covered(finding: Finding, hidden: set[str]) -> Finding:
+    """No tool may repeat a secret that another one found."""
+
+    texts = ("title", "fix", "evidence", "file")
+    return finding.model_copy(update={name: mask(getattr(finding, name), hidden) for name in texts})
 
 
 def _plain(item: ReviewedFinding) -> ReviewedFinding:

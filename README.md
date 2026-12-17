@@ -14,7 +14,7 @@ Built for Cortensor Hackathon #5 on `openminion==0.1.27`. MIT license. Photo cre
 | Can my code be abused? | Bandit (Python), Semgrep with our own rules (JavaScript, TypeScript) | White |
 | Am I using broken parts? | OSV-Scanner | White |
 | Is my server built well? | Trivy, Hadolint, ShellCheck, Zizmor | White |
-| Does it start? | Docker | Black: we turn the project on |
+| Does it start? | Docker: Flask, FastAPI, Django, Next.js, Vite and simple Node servers | Black: we turn the project on |
 | What does a stranger see? | Our probe, Feroxbuster, Wapiti | Black |
 
 Each tool is like a Swiss army knife. *Edit* shows its blades, so you can pick only some. The page looks at your repo first and marks what does not apply. [Tools we tried](docs/tools-tried.md) says which ones we left out, and why.
@@ -26,7 +26,7 @@ You need Linux, Python 3.11 to 3.13, git, Docker, and a key for one model provid
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
 pip install -e .
-docker/build.sh                             # three images, about 1.9 GB
+docker/build.sh                             # four images, about 2.2 GB
 
 export CORTENSOR_API_KEY=...                # free at https://portal.cortensor.network
 check-configure --model oss-20b             # writes .openminion/agents.json, without the key
@@ -45,7 +45,7 @@ Any OpenMinion provider works, for example `check-configure --provider openai --
 pip install -e '.[dev]' && pytest
 ```
 
-They need no key. Seven of them run the real OpenMinion loop against a scripted model on localhost. Tests that need Docker are skipped if `docker/build.sh` was not run.
+They need no key. Eight of them run the real OpenMinion loop against a scripted model on localhost. Tests that need Docker are skipped if `docker/build.sh` was not run.
 
 With a key, `python evals/join.py .openminion/agents.json oss-20b` asks the real model to find three repeated pairs among ten warnings.
 
@@ -68,7 +68,7 @@ The agent does not decide if a warning is true. We tried that and turned it off:
 
 Starting a stranger's code is the risky part, so it is split in two containers:
 
-1. **Install.** It has internet, but pip only takes ready-made wheels and plain package names from PyPI. No code of the project runs here.
+1. **Install.** It reaches the package stores and nothing else, through a small proxy with a fixed list. Pip takes ready-made wheels only. npm gets a new `package.json` with plain versions, and runs no install scripts. No code of the project runs here.
 2. **Run.** It has no network at all, a read-only disk, no privileges, and small limits for memory, CPU and processes. The outside tools join this same closed network, so they can only reach our own copy of the app.
 
 Both are removed at the end. Containers share the kernel of the machine, so do not run this next to something valuable.
@@ -80,8 +80,9 @@ Both are removed at the end. Containers share the kernel of the machine, so do n
 
 ## Limits
 
-- It starts Python projects only: Flask, FastAPI, Django and simple `main.py` programs. Git history is not scanned.
-- Projects that need a package without a wheel, a database or keys do not start here. The report says so.
+- Git history is not scanned. Libraries are checked as they are written in the project, without looking up what they bring along.
+- In a repo with several packages that use each other, it installs one package only.
+- Projects that need a package without a wheel, a database, keys or a lot of memory do not start here. The report says so.
 - Languages without a tool, such as Go or PHP, are named in the report as not looked at.
 - The outside test makes about 150 quick visits. It is not a real load test.
 - Repeated warnings that fall in different batches of 25 are not joined.

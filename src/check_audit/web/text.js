@@ -140,6 +140,8 @@ const es = {
     "Could not download that repo. Is it public?": "No pudimos bajar ese repo. ¿Es público?",
     "The repo took too long to download.": "El repo tardó demasiado en bajar.",
     "That repo is empty.": "Ese repo está vacío.",
+    "This project is too big for our closed box.": "Este proyecto es muy grande para nuestra caja cerrada.",
+    "We could not download the packages of this project.": "No pudimos bajar los paquetes de este proyecto.",
     "Too many links at once. Wait a minute.": "Son muchos enlaces seguidos. Espera un minuto.",
     "You already have 2 projects in line. Wait for one to finish.": "Ya tienes 2 proyectos en la cola. Espera a que termine uno.",
     "The line is full. Try again in a few minutes.": "La cola está llena. Prueba en unos minutos.",

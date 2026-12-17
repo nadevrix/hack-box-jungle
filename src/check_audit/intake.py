@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .shell import run_capped
+
 MAX_FILES = 5_000
 MAX_BYTES = 100 * 1024 * 1024
 CLONE_TIMEOUT = 240
@@ -17,6 +19,9 @@ LOOK_TIMEOUT = 60
 REPO_URL = re.compile(
     r"https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/(?!\.{1,2}/?$)[A-Za-z0-9._-]{1,100}?(\.git)?/?"
 )
+
+
+_TOO_LARGE = f"Too large: the limit is {MAX_FILES} files and 100 MB."
 
 
 class IntakeError(ValueError):
@@ -52,10 +57,7 @@ def _git(*args: str, home: Path, timeout: int = CLONE_TIMEOUT) -> subprocess.Com
         "-c", "protocol.https.allow=always", "-c", "core.quotePath=false", *args,
     ]
     try:
-        return subprocess.run(
-            command, env=env, capture_output=True, text=True, errors="replace",
-            timeout=timeout, check=False,
-        )
+        return run_capped(["prlimit", f"--fsize={MAX_BYTES}", *command], env=env, timeout=timeout, limit=20_000_000)
     except subprocess.TimeoutExpired as exc:
         raise IntakeError("The repo took too long to download.") from exc
 
@@ -64,12 +66,21 @@ def _clone(url: str, dest: Path, *extra: str, timeout: int = CLONE_TIMEOUT) -> N
     if not REPO_URL.fullmatch(url):
         raise IntakeError("Paste a public link like https://github.com/owner/project.")
     done = _git(
-        "clone", "--quiet", "--depth", "1", "--no-tags", "--single-branch", *extra, "--", url, str(dest),
+        "clone", "--quiet", "--no-checkout", "--depth", "1", "--no-tags", "--single-branch", *extra, "--", url, str(dest),
         home=dest, timeout=timeout,
     )
     if done.returncode != 0:
+        if re.search(r"index-pack|[Ff]ile too large", done.stderr):
+            raise IntakeError(_TOO_LARGE)
         raise IntakeError("Could not download that repo. Is it public?")
     if not extra:
+        # Count before anything is unpacked: a small download can hold huge files.
+        rows = _git("-C", str(dest), "ls-tree", "-r", "-l", "HEAD", home=dest).stdout.splitlines()
+        sizes = [row.split("\t")[0].split()[-1] for row in rows]
+        if len(rows) > MAX_FILES or sum(int(size) for size in sizes if size.isdigit()) > MAX_BYTES:
+            raise IntakeError(_TOO_LARGE)
+        if rows and _git("-C", str(dest), "checkout", "--quiet", "HEAD", "--", ".", home=dest).returncode != 0:
+            raise IntakeError("Could not download that repo. Is it public?")
         shutil.rmtree(dest / ".git", ignore_errors=True)
 
 
@@ -79,8 +90,8 @@ def peek(url: str) -> list[str]:
     with tempfile.TemporaryDirectory(prefix="jungle-look-") as folder:
         dest = Path(folder) / "project"
         dest.mkdir()
-        _clone(url, dest, "--filter=blob:none", "--no-checkout", timeout=LOOK_TIMEOUT)
-        names = _git("-C", str(dest), "ls-tree", "-r", "--name-only", "HEAD", home=dest).stdout
+        _clone(url, dest, "--filter=blob:none", timeout=LOOK_TIMEOUT)
+        names = _git("-C", str(dest), "ls-tree", "-r", "--name-only", "HEAD", home=dest, timeout=LOOK_TIMEOUT).stdout
     return names.splitlines()[:20_000]
 
 
@@ -120,4 +131,4 @@ def _enforce_limits(root: Path) -> None:
             count += 1
             size += Path(folder, name).lstat().st_size
             if count > MAX_FILES or size > MAX_BYTES:
-                raise IntakeError(f"Too large: the limit is {MAX_FILES} files and 100 MB.")
+                raise IntakeError(_TOO_LARGE)

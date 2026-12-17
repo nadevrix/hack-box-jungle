@@ -154,7 +154,7 @@ def _search(project: Path, text: str, secrets: set[str]) -> str:
     for path in sorted(project.rglob("*")):
         if path.suffix not in _CODE or not path.is_file() or path.stat().st_size > 300_000:
             continue
-        for number, line in enumerate(path.read_text("utf-8", errors="replace").splitlines(), 1):
+        for number, line in enumerate(mask(path.read_text("utf-8", errors="replace"), secrets).splitlines(), 1):
             if text in line:
                 found.append(f"{path.relative_to(project)}:{number}: {line.strip()[:200]}")
                 if len(found) == 15:

@@ -21,8 +21,8 @@ from .models import ReviewedFinding, Severity
 ORDER: dict[Severity, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 # On Cortensor a good answer took from 40 to 300 seconds in our logs, and a lost one says nothing for
 # seven minutes. So we do not hang up early: we ask again while the first one works, and the first
-# good answer wins. When every machine is busy it says so at once, and then we have to wait.
-TURN_TIMEOUT = 420
+# good answer wins. A turn gets all the time that is left: OpenMinion asks again inside it, and with a
+# shorter limit we lost a right answer by 21 seconds. When every machine is busy it says so at once, and then we have to wait.
 TOTAL_SECONDS = 900
 PAUSE_SECONDS = 25
 STARTS = (0, 120, 240)  # when each of the three askers begins
@@ -55,7 +55,7 @@ def _turn(
                     config_path=config_path, name=name, instructions=f"{instructions}\n{_TASK}", tools=[button]
                 ) as agent:
                     result = agent.run(
-                        message, timeout_seconds=min(TURN_TIMEOUT, max(1, end - started)), cancel_event=done
+                        message, timeout_seconds=max(1, end - started), cancel_event=done
                     )
                 if not done.is_set():
                     read(result.text or "")

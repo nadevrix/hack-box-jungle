@@ -130,4 +130,7 @@ class Line:
                 job.message = "Something failed on our side. Nothing was decided about your project."
             finally:
                 job.step, job.finished = "", time.time()
-                (self._folder / f"{job.id}.json").write_text(job.model_dump_json(), "utf-8")
+                try:
+                    (self._folder / f"{job.id}.json").write_text(job.model_dump_json(), "utf-8")
+                except (OSError, ValueError):
+                    log.exception("Audit %s could not be saved", job.id)  # the line must go on
