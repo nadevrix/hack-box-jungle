@@ -1,3 +1,5 @@
+"""The shapes of the data: what a tool found, what was decided about it, and how a question ended."""
+
 from __future__ import annotations
 
 from typing import Literal

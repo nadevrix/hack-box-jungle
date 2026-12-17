@@ -1,3 +1,5 @@
+"""The report as Markdown: for the terminal, for a download, and for the AI agent of a person."""
+
 from __future__ import annotations
 
 import html

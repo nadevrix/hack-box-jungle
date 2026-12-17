@@ -20,5 +20,7 @@
 ## Known Issues
 
 - The AI step depends on how busy Portal is. The report is out before that, and the AI goes on with it for up to eight tries.
+- ShellCheck and Trivy obey ignore comments inside a file of the audited project. They have no option to turn that off.
+- A JavaScript project writes in a volume that we watch and stop at 3 GB. It is a watch, not a hard cap.
 - Projects that need a database, keys or the internet to start do not start here. The report says so.
 - Containers share the kernel of the machine. Run it on a computer that holds nothing valuable.

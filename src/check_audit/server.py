@@ -1,3 +1,5 @@
+"""The page and the waiting line on one computer, and the address for AI agents (check-web)."""
+
 from __future__ import annotations
 
 import hashlib

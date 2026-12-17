@@ -6,7 +6,7 @@
 
 **Let plain code do what plain code can do.** Running tools, reading their formats, hiding secrets and putting the list in order need no AI. Wapiti wrote about 50,000 characters for a five-page app. The model gets a short line for each problem.
 
-**Find the size of question that each model can answer.** OSS-20B could compare fifteen warnings at once. Gemma 4 could not: in the one answer we watched live it thought for about 500 tokens and then went silent. With one warning against the list, and one number as the answer, Gemma 4 answered five of seven questions, all five right, in about a minute each. So now Gemma 4 compares one by one, and OSS-20B, which is good with tools, writes the joined lines.
+**Find the size of question that each model can answer.** OSS-20B could compare fifteen warnings at once. Gemma 4 could not. It thinks for about 500 tokens before it writes anything, at about ten tokens a second, so even a one-digit answer takes a minute. In the one long answer we watched live it thought and then went silent. With one warning against the list, and one number as the answer, Gemma 4 answered five of seven questions, all five right, in about a minute each. So now Gemma 4 compares one by one, and OSS-20B, which is good with tools, writes the joined lines.
 
 **Do not make people wait for the AI.** The tools need a minute or two, the models need from ten minutes up. The report is out when the tools finish, and the agents improve it later.
 
@@ -45,15 +45,26 @@ On the live page, with the real project `nadevrix/michi-hack` (15 lines from fiv
 
 These are small exams on our own projects. They show that the idea works, not how often it fails on other projects.
 
+**Check a guess against the raw requests.** For a while we believed that Gemma 4 had a limit of 500 tokens. The logs said something else: no answer ever ended with `length`, and nobody had sent a limit. It was thinking time.
+
 ## Feedback for OpenMinion
 
 1. **Do not hold a finished tool call behind another question.** The freshness check made us lose complete answers. A setting to turn it off for local tools would fix it.
 2. **Say when instructions are cut.** The agent looks fine and only behaves a little worse. A warning in `AgentRunResult` would be enough.
 3. **Ignore a wrong optional `task_update` on the first turn** instead of dropping the tool call.
+4. **Name in the prompt only the tools that the request offers.** Today the prompt says "Use respond(...)" and lists `exec.run`, `browser` and more, while the request offers one function or none. A model that obeys fails the turn.
+5. **Use the settings of the default model connection**, or do not write them there. `openminion setup` writes each value twice, and only one of the two places counts.
+6. **Let a caller turn off `user_quote`.** A slow model copies the whole message into it, and pays a minute for a field we never read.
+7. **Offer a small prompt for a small job.** An agent with no tools that answers with one number does not need 2,500 tokens of instructions about tasks, freshness and tools.
 
 ## Feedback for Cortensor Portal
 
 1. **Sign-up and the first key took minutes**, and the OpenMinion preset worked at once.
-2. **The strict tool check is useful, but hard to act on.** `model_tool_contract_violation` does not say which field was wrong.
+2. **The strict tool check is useful, but hard to act on.** `model_tool_contract_violation` says if the name or the arguments were wrong (`param`), but not which name or which field. When the model calls a function that was not offered, knowing its name would tell at once if the prompt or the model is to blame. The check also costs time: the 502 comes after the whole answer was written, 22 to 182 seconds later.
 3. **Show the status in the API error.** On December 17, 2026 at 04:45 UTC the [public stats](https://api.cortensor.app/public/stats/summary) reported a partial disruption: 757 requests in 24 hours, 55% failed, and the slowest 5% took more than 7 minutes. A client only sees a timeout.
-4. **Busy and lost look different, and that helps.** "Capacity full" comes back at once, so waiting 25 seconds works. A lost task says nothing for minutes, so a client needs its own limit.
+4. **Busy and lost look different, and that helps.** "Capacity full" comes back in 4 to 7 seconds, so waiting 25 seconds works. A lost task says nothing for minutes, so a client needs its own limit.
+5. **An error inside a 200.** With `stream: true` we got `router_v4_stream_incomplete` as a line of a stream that had started with HTTP 200. A client that only reads the status sees an empty answer.
+6. **A question we stop waiting for seems to keep its place.** After nine of our requests were left hanging, 31 new ones got "capacity full" during 16 minutes. A way to cancel a request, or a shorter lease, would give those places back.
+7. **Say how long a model thinks.** Gemma4 spends about 500 tokens of reasoning before any answer. With that number in the model list, we would have sized our questions on the first day.
+
+[Building Blocks Tested](BUILDING_BLOCKS_TESTED.md) has the table with every answer that Portal gave us, by model.

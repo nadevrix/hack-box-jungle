@@ -18,13 +18,16 @@ OpenMinion 0.1.27 from PyPI, Python 3.12, Linux x86_64. Models through Cortensor
 | Closure judge | Not chosen, runs by itself | Can replace the model's answer. See 6 |
 | `ProviderError`, `TurnTimeoutError` | Another try, and then the report comes out without the AI | Works |
 | Portal setup preset | `openminion setup --provider cortensor-portal` | Works on the first try |
+| `provider_config_overrides` of a model connection | The timeout and the address of the provider | Not used when the provider has its own value. See 11 |
+| The entry prompt | Not chosen, written by the runtime | It names tools that the request does not offer. See 10 |
+| `providers.openai.max_tokens` | Left at 0 | Nothing is sent, so the model has no limit of ours. See 12 |
 | Memory, skills, delegation, approvals | Not used | Not tested |
 
 ## Details
 
 **1. Long instructions are cut.** Our solved examples and half of the rules never reached the model. Already reported as [#811](https://github.com/openminion/openminion/issues/811). Workaround: keep `instructions` under about 600 characters and put the method in the message. Our test `test_full_turn_hides_secrets_and_keeps_every_instruction` fails if this comes back.
 
-**2. `context.identity_budget.total_tokens` cannot raise the limit.** We found no existing report. Setting 1200 still uses 160, because the code takes the smaller of the two.
+**2. `context.identity_budget.total_tokens` cannot raise the limit.** Reported by us as [#ISSUE_BUDGET](https://github.com/openminion/openminion/issues/ISSUE_BUDGET). Setting 1200 still uses 160, because the code takes the smaller of the two.
 
 ```bash
 python docs/repros/identity_budget_only_lowers.py
@@ -51,6 +54,60 @@ Expected: 1200 fits all 1,621 characters, or the setup warns that the value has 
 **8. Some right answers come as text.** With one tool and clear instructions, OSS-20B wrote the arguments of the call as plain JSON text, with `"operation": "submit_groups"`. The text was right for five of six pairs, and we threw it away. Now `AgentRunResult.text` goes through the same checks as the tool.
 
 **9. Cancel frees the agent, not the network.** `cancel_event` stops our turn at once. On Portal, the question we left behind seems to keep its place: after a few cancelled questions, new ones got `router_capacity_full` for several minutes. So asking again has a price, and we send the same question twice at most.
+
+**10. The prompt names tools that the request does not offer.** With `Agent(tools=[submit_groups])` the request offers one function. The system prompt of the same request says "Use respond(answer=..., freshness=...) for a direct answer" and "Use the clarify tool", and lists `enabled_tools: agent.get, agent.list, browser, ... exec.run`. None of them is in `tools`. A model that obeys the prompt calls `respond`, and the turn ends with `ProviderError (openai response returned an unsupported tool)`. With `tools=[]` the request has no tools at all, and the prompt says the same. Reported by us as [#ISSUE_PROMPT](https://github.com/openminion/openminion/issues/ISSUE_PROMPT).
+
+```bash
+python docs/repros/prompt_names_tools_not_offered.py
+```
+
+```text
+the turn failed with ProviderError: ... (openai response returned an unsupported tool)
+functions offered in the main request: ['submit_number']
+the system prompt of that request says 'Use respond(': True
+```
+
+On Portal this is the likely cause of an error we could not explain: `oss-20b` got 502 "Model returned a function that was not advertised in this request" four times, each after 156 to 182 seconds. Portal hides the name of the function, so we cannot prove that it was `respond`.
+
+**11. Settings of the default model connection are not used.** The config that `openminion setup` writes has each value in two places: in `providers.openai`, and in the `provider_config_overrides` of the agent's model connection, which is marked `"default": true`. When the two are different, the provider wins, so a setting written only in the connection does nothing. Workaround: [configure.py](src/check_audit/configure.py) writes every value in both places. Reported by us as [#ISSUE_CONNECTION](https://github.com/openminion/openminion/issues/ISSUE_CONNECTION).
+
+```bash
+python docs/repros/default_connection_overrides_ignored.py
+```
+
+```text
+connection 'cortensor-portal': default=True, its base_url is server A
+requests to A (the connection): 0
+requests to B (the provider):   4
+```
+
+**12. Gemma4 thinks for about 500 tokens before every answer.** We first read this as a limit of 500. It is not: `finish_reason: "length"` is in none of our logs, and OpenMinion sent no `max_tokens` in any of the 87 requests we logged. Asked directly, with no tools, for an answer of one digit, Gemma4 answered 5 of 7 questions, all right, in 51 to 72 seconds, and each answer cost 481 to 707 completion tokens. The other two gave nothing in 120 seconds. With streaming, the first byte came after 20.7 seconds, and then about ten tokens a second of reasoning. So a one-digit answer takes a minute, and a question that needs more thinking runs out of time. This is why the comparer gets one small question at a time.
+
+**13. Gemma4 can stop with nothing.** Once it ended with `finish_reason: "stop"`, 354 completion tokens, empty content and no tool call, after 156 seconds. Its reasoning ended with "I will submit the review based on my findings", and then nothing came. OpenMinion turns an empty answer into `EMPTY_PROVIDER_RESPONSE ... after configured retries`. Related: [#602](https://github.com/openminion/openminion/issues/602).
+
+**14. `task_update.user_quote` costs Gemma4 a minute.** The schema asks for the user's words "verbatim". Gemma4 copied our whole message into the tool call: 1,144 characters of arguments, 613 completion tokens, 87 seconds. OSS-20B, on the same call, wrote 31 characters in 143 tokens. With a slow model, an optional field that asks for a copy is expensive. Related: [#719](https://github.com/openminion/openminion/issues/719).
+
+**15. A short question becomes a long prompt.** The same question costs 2,580 prompt tokens through OpenMinion and 203 when sent directly. The user text is sent twice (in the system message as `[TASK HEADER] query:` and as the user message), and the `Active state` JSON is cut in the middle of a string. Already known: [#619](https://github.com/openminion/openminion/issues/619), [#1074](https://github.com/openminion/openminion/issues/1074).
+
+**16. An answer that says 200 can be an error.** With `stream: true`, Portal sent this inside an HTTP 200 stream, after 31.5 seconds: `{"error":{"code":"router_v4_stream_incomplete","message":"Router V4 stream ended without a terminal frame."}}`. A client that only checks the status sees an empty answer. We did not test OpenMinion with streaming on Portal.
+
+## What Portal answered
+
+Every request that went through OpenMinion to Portal in our logs (`runs/`, not in the repository because they hold whole prompts):
+
+| Model | What came back | Times | Seconds |
+|---|---|---|---|
+| `oss-20b` | 200 | 11 | 75 to 301 |
+| `oss-20b` | 503 `router_capacity_full` | 31 | 4 to 7 |
+| `oss-20b` | 502 `model_tool_contract_violation` | 7 | 32 to 182 |
+| `oss-20b` | nothing, until our own limit | 13 | 400 to 602 |
+| `gemma4` | 200 (one of them empty) | 4 | 87 to 156 |
+| `gemma4` | 502 `model_tool_contract_violation` | 3 | 74 to 96 |
+| `gemma4` | nothing, until our own limit | 3 | 400 |
+
+All 31 answers of "capacity full" came in one window of 16 minutes, while nine requests of ours were hanging. We had filled the places of the model ourselves: see 9.
+
+The strict tool check does not need OpenMinion to fail. Sent directly to `oss-20b`, four tries each: a plain "hello" passed 4 of 4, our small `submit_review` tool passed 1 of 4, and the same with `reasoning_effort: low` passed 0 of 4. Every failure was a 502 after 22 to 82 seconds. The forced `submit_output` call of OpenMinion never passed in our logs: 0 of 14. That side is already reported as [#1257](https://github.com/openminion/openminion/issues/1257).
 
 ## How we measured
 
