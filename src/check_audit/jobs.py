@@ -24,6 +24,7 @@ KEEP = 200
 Later = Callable[[list[CheckResult]], tuple[list[CheckResult], bool]]
 MAX_TRIES = 8
 REST_SECONDS = 120  # after the AI did not finish a report, before it goes on with it
+BROKEN_SECONDS = 600  # an AI agent that asks again about a project that broke gets the same answer for this long
 Work = Callable[["Job", str, Callable[[str | CheckResult], None]], Report]
 
 
@@ -100,10 +101,13 @@ class Line:
     def recent(self, name: str, goals: list[str], seconds: float) -> Job | None:
         """The last report that an AI agent asked for about this project."""
 
+        # A project that waits (hours, if this computer was off) is still the same request, and the hour
+        # of a report starts when it is ready. A broken one counts for a while, so nobody runs it in a loop.
+        now = time.time()
         same = [
             job for job in list(self._jobs.values())
-            if job.owner.startswith(AGENT) and job.name.lower() == name.lower() and job.goals == goals and job.state != "broken"
-            and time.time() - job.created < seconds
+            if job.owner.startswith(AGENT) and job.name.lower() == name.lower() and job.goals == goals
+            and (job.state in {"waiting", "running"} or now - (job.finished or job.created) < (BROKEN_SECONDS if job.state == "broken" else seconds))
         ]
         return max(same, key=lambda job: job.created, default=None)
 
@@ -151,7 +155,10 @@ class Line:
                 job.message = "Something failed on our side. Nothing was decided about your project."
             finally:
                 job.step, job.finished = "", time.time()
-                self._save(job)
+                try:
+                    self._save(job)
+                except Exception:  # whatever happens to one report, the line goes on
+                    log.exception("Audit %s could not be saved", job.id)
 
     def _save(self, job: Job) -> None:
         try:

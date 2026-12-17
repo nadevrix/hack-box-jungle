@@ -15,6 +15,7 @@ import urllib.request
 
 BASE = "http://127.0.0.1:8000"
 MAX_PAGES = 25
+WALK_SECONDS = 150  # launch.py stops the whole probe at 240
 MARK = "jx7<q>"
 LEAK = re.compile(r"Traceback \(most recent call last\)|Werkzeug Debugger|DEBUG = True|sqlite3\.\w+Error|psycopg2?\.|SQL syntax")
 PRIVATE = {
@@ -76,7 +77,10 @@ def main(hints):
         except (ValueError, AttributeError, KeyError, TypeError):
             pass
 
-    while todo and len(seen) < MAX_PAGES:
+    # The whole visit has a limit outside (launch.py). A slow app must still get the part we saw,
+    # so the walk stops by itself with time to spare for the last checks.
+    end = time.monotonic() + WALK_SECONDS
+    while todo and len(seen) < MAX_PAGES and time.monotonic() < end:
         raw = todo.pop(0)
         path, _, query = raw.partition("?")
         if path in seen or not path.startswith("/") or path.startswith("//"):
@@ -98,6 +102,8 @@ def main(hints):
         names = set(params.get(path, [])) | {k for k, _ in urllib.parse.parse_qsl(query, keep_blank_values=True)}
         names |= set(re.findall(r"""<input[^>]+name=["']([\w-]+)""", body))
         for name in sorted(names)[:6]:
+            if time.monotonic() > end:
+                break
             for value, kind in ((MARK, "mark"), ("'", "quote")):
                 tried = f"{path}?{urllib.parse.urlencode({name: value})}"
                 code, head, text = ask(tried)

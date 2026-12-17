@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from .catalog import BLADES, GOALS, PACKS, languages, unread, useful
@@ -51,6 +51,10 @@ def create_app(work: Work, data: Path, later: Later | None = None) -> FastAPI:
         # An account without a password: a random name that only this browser knows.
         known = request.cookies.get(COOKIE, "")
         request.state.owner = known if re.fullmatch(r"[\w-]{32}", known) else secrets.token_urlsafe(24)
+        # A change asked by another website, through the browser of a visitor, is not for us.
+        origin = request.headers.get("origin")
+        if request.method != "GET" and origin and origin != str(request.base_url).rstrip("/"):
+            return JSONResponse({"detail": "This comes from another page."}, 403, headers=_HEADERS)
         response = await call_next(request)
         response.headers.update(_HEADERS)
         if request.state.owner != known:
@@ -183,6 +187,9 @@ def create_app(work: Work, data: Path, later: Later | None = None) -> FastAPI:
         goals = [blade for goal in GOALS.values() if not asked or goal.pack in asked for blade in goal.blade_ids()]
         job = line.recent(name, goals, SAME_REPORT_SECONDS)
         if job is None or (fresh and job.state in {"done", "refused"}):
+            # A page of somebody else must not start work through the browser of a visitor.
+            if request.headers.get("sec-fetch-site") == "cross-site":
+                return text("Open this address yourself, not from another page.", 403)
             try:
                 look(source, request)  # the same limits as the page, and it says no before the line
                 place = _place(request)
@@ -200,6 +207,8 @@ def create_app(work: Work, data: Path, later: Later | None = None) -> FastAPI:
                 f"{name}: not ready yet ({where}). Open this same address again in 30 seconds, without fresh.",
                 202, **{"Retry-After": "30"},
             )
+        if job.state == "broken":
+            return text(f"{job.message} Try again in ten minutes.", 503, **{"Retry-After": "600"})
         if job.state != "done":
             return text(job.message or "It could not be checked.", 422)
         notes = (
@@ -214,6 +223,7 @@ def create_app(work: Work, data: Path, later: Later | None = None) -> FastAPI:
     @app.get("/choose")
     @app.get("/line")
     @app.get("/answers")
+    @app.get("/rules")
     @app.get("/r/{job_id}")
     def page(job_id: str = "") -> FileResponse:
         return FileResponse(WEB / "index.html")

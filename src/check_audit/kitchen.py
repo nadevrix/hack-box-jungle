@@ -6,6 +6,7 @@ line of the door (see cloud/), and it goes on with them when it starts again.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -25,6 +26,8 @@ from .shell import run_capped
 log = logging.getLogger(__name__)
 ASK_SECONDS = 4
 NEWS_SECONDS = 3
+# Everything that a bad connection can do: no answer, half an answer, or one that is not JSON.
+BAD_LINE = (OSError, ValueError, http.client.HTTPException)
 
 
 class Door:
@@ -54,7 +57,7 @@ class Door:
                 if refused > 10:
                     log.error("The door cannot take %s", what)
                     return {}
-            except OSError:
+            except BAD_LINE:
                 pass
             time.sleep(wait)
             wait = min(wait * 2, 60)
@@ -116,7 +119,7 @@ def serve(door: Door, line: Remote, tokens: dict[str, str], stop: threading.Even
     while not stop.is_set():
         try:
             told = door.say("next")
-        except (OSError, ValueError):
+        except BAD_LINE:
             stop.wait(15)
             continue
         if not told.get("id"):
@@ -132,7 +135,7 @@ def serve(door: Door, line: Remote, tokens: dict[str, str], stop: threading.Even
                 # Saying the same again is how the door knows that we are awake.
                 door.say("alive") if latest == news else door.say("step", id=job.id, step=job.step, results=_shown(_fitting(job.results)))
                 news = latest
-            except (OSError, ValueError):
+            except BAD_LINE:
                 pass
         tokens.pop(job.id, None)
         while job.id not in line.sent and not stop.is_set():

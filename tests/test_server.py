@@ -174,6 +174,34 @@ def test_an_ai_agent_uses_one_address(site, monkeypatch):
     assert client.get("/check/owner/project?fresh=1").status_code == 202
 
 
+def test_a_project_that_broke_is_not_run_again_at_every_visit(tmp_path, monkeypatch):
+    monkeypatch.setattr("check_audit.server.peek", lambda url: ["app.py"])
+    calls = []
+
+    def work(job, source, progress):
+        calls.append(source)
+        raise RuntimeError("a bug of ours")
+
+    client = TestClient(create_app(work, tmp_path))
+    client.get("/check/owner/project")
+    for _ in range(100):
+        said = client.get("/check/owner/project")
+        if said.status_code != 202:
+            break
+        time.sleep(0.02)
+    assert said.status_code == 503 and said.headers["retry-after"] == "600"
+    assert client.get("/check/owner/project").status_code == 503 and len(calls) == 1
+
+
+def test_another_website_cannot_use_the_line_of_a_visitor(site, monkeypatch):
+    monkeypatch.setattr("check_audit.server.peek", lambda url: ["app.py"])
+    client, _, calls = site
+    sent = client.post("/api/audits", data={"repo": REPO, "goals": ["gitleaks"]}, headers={"Origin": "https://evil.example"})
+    assert sent.status_code == 403
+    assert client.get("/check/owner/project", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert calls == [] and client.get("/api/mine").json()["jobs"] == []
+
+
 @pytest.mark.parametrize("bad", ["/check/owner/..%2f..", "/check/-x/project", "/check/owner/a%20b", "/check/owner"])
 def test_an_agent_cannot_ask_for_anything_else(site, bad):
     client, _, calls = site
