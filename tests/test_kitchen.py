@@ -66,7 +66,18 @@ def test_code_left_by_a_power_cut_is_deleted_at_the_next_start(tmp_path, monkeyp
         (tmp_path / name / "project").mkdir(parents=True)
         (tmp_path / name / "project" / "secret.py").write_text("x")
     clean_leftovers()
-    assert [p.name for p in tmp_path.iterdir()] == ["jungle-of-someone-else"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["jungle-of-someone-else", "jungle.lock"]
+
+
+def test_a_second_program_on_this_computer_does_not_clean(tmp_path, monkeypatch):
+    """check-web started while check-kitchen works must not delete the project in its hands."""
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr("check_audit.scanners.run_capped", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    clean_leftovers()  # the first one holds the lock
+    (tmp_path / "jungle-ab12cd_9").mkdir()
+    clean_leftovers()
+    assert (tmp_path / "jungle-ab12cd_9").is_dir()
 
 
 def test_thousands_of_warnings_are_cut_and_the_worst_stay():

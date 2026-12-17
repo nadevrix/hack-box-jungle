@@ -33,7 +33,7 @@ def to_markdown(
     out = ["# Hack Box Jungle report", "", f"Project: {_plain(source)}", ""]
     out += ["| Question | Result | Tools |", "|---|---|---|"]
     for r in results:
-        tools = ", ".join(f"{g.tool} {_STATE[g.state]}" for g in r.goals)
+        tools = ", ".join(dict.fromkeys(f"{g.tool} {_STATE[g.state]}" for g in r.goals))  # one tool can have several jobs
         out.append(f"| {PACK_NAMES[r.check]} | **{_LABEL[r.outcome]}** | {_plain(tools)} |")
     for result in results:
         if not result.items:
@@ -57,7 +57,7 @@ def to_markdown(
             if review.reviewed_by != finding.tool:
                 out.append(f"- Judged by {_plain(review.reviewed_by)}")
     out += ["", "## What this does not cover", ""]
-    out += [f"- {n} {language} files: we have no tool for this language yet." for language, n in (unread or {}).items()]
+    out += [f"- {n} {language} {'file' if n == 1 else 'files'}: we have no tool for this language yet." for language, n in (unread or {}).items()]
     out += [f"- {PACK_NAMES[r.check]} {_plain(r.summary)}" for r in results if r.summary]
     out.append("- A clear result means these tools found nothing. It does not mean the project is safe.")
     return "\n".join(out) + "\n"

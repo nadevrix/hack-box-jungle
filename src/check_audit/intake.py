@@ -38,7 +38,7 @@ def fetch(source: str, dest: Path, token: str = "") -> Path:
     elif Path(source).is_dir():
         _copy(Path(source), dest)
     else:
-        raise IntakeError("Paste a public GitHub link.")
+        raise IntakeError("That is not a GitHub link, and not a folder on this computer.")
     _drop_links(dest)
     _drop_overrides(dest)
     _enforce_limits(dest)

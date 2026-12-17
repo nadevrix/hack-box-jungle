@@ -298,8 +298,14 @@ def languages(files: list[str]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda row: -row[1]))
 
 
-def run_goal(goal: Goal, project: Path, files: list[str], run: Runner) -> list[Finding] | None:
-    """Return what the tool found, or None when the project has nothing for it."""
+def run_goal(
+    goal: Goal, project: Path, files: list[str], run: Runner, notes: list[str] | None = None
+) -> list[Finding] | None:
+    """Return what the tool found, or None when the project has nothing for it.
+
+    ``notes`` gets a sentence when the tool ran but did not see everything. A part that was not
+    looked at must never read as "clear".
+    """
 
     wanted = [f for f in files if re.search(goal.needs, f)] if goal.needs else files
     if not wanted or goal.parse is None:
@@ -307,6 +313,8 @@ def run_goal(goal: Goal, project: Path, files: list[str], run: Runner) -> list[F
     command = list(goal.command)
     if goal.one_by_one:
         command += [f"./{name}" for name in wanted[:MAX_FILES]]
+        if len(wanted) > MAX_FILES and notes is not None:
+            notes.append(f"{goal.tool} looked at the first {MAX_FILES} of {len(wanted)} files.")
     done = run(command, project, goal.network)
     if goal.id == "osv" and done.returncode == 128:
         return None  # it found no library with a version
@@ -314,7 +322,12 @@ def run_goal(goal: Goal, project: Path, files: list[str], run: Runner) -> list[F
         raise ScanError(f"{goal.tool} stopped with code {done.returncode}.")
     try:
         found = goal.parse(done.stdout, project)
-    except (KeyError, TypeError, ValueError, IndexError, json.JSONDecodeError) as exc:
+        if goal.id == "bandit" and notes is not None:
+            # A file that Bandit cannot parse (Python 2, a syntax error) is skipped without a word.
+            skipped = len(json.loads(done.stdout).get("errors") or [])
+            if skipped:
+                notes.append(f"Bandit could not read {skipped} Python {'file' if skipped == 1 else 'files'}, so nobody looked at {'it' if skipped == 1 else 'them'}.")
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError, json.JSONDecodeError) as exc:
         raise ScanError(f"{goal.tool} returned something unreadable.") from exc
     return [
         f.model_copy(update={"goal": goal.id, "tool_severity": _CALMER.get(f.rule, f.tool_severity)})

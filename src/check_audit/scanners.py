@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import logging
 import os
 import re
 import secrets as rnd
@@ -16,8 +18,10 @@ from pathlib import Path
 from .models import Finding
 from .shell import run_capped
 
+log = logging.getLogger(__name__)
 RULES = Path(__file__).parent / "rules"
 TIMEOUT = 180
+NOT_BUILT = "The tools are not ready on this computer. Run docker/build.sh and start Docker."
 Runner = Callable[[list[str], Path, bool], "subprocess.CompletedProcess[str]"]
 
 
@@ -50,7 +54,10 @@ def store_network() -> list[str]:
     """
 
     def docker(*args: str) -> subprocess.CompletedProcess[str]:
-        return run_capped(["docker", *args], timeout=60)
+        try:
+            return run_capped(["docker", *args], timeout=60)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+            raise ScanError("The container for running projects is not ready.") from exc
 
     with _STORE_LOCK:
         if docker("container", "inspect", "-f", "{{.State.Running}}", _STORE).stdout.strip() != "true":
@@ -68,9 +75,22 @@ def store_network() -> list[str]:
     return ["--network", _STORE, "-e", f"HTTPS_PROXY={door}", "-e", f"HTTP_PROXY={door}", "-e", f"https_proxy={door}"]
 
 
+_ONLY_ONE: list[object] = []  # the open lock file, kept for as long as this process lives
+
+
 def clean_leftovers() -> None:
     """Remove what a stopped server left behind. Call it only before the line starts."""
 
+    # Two programs can share this computer (check-web and check-kitchen). The second one must not
+    # delete the project that the first one is working on, so only the first one cleans.
+    lock = open(Path(tempfile.gettempdir()) / "jungle.lock", "w")  # noqa: SIM115 - it stays open on purpose
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        log.warning("Another Hack Box Jungle is running here, so nothing old is removed.")
+        return
+    _ONLY_ONE.append(lock)
     run_capped(["docker", "rm", "-f", _STORE], timeout=60)  # so a new list of places is used
     # A computer that loses power does not delete the copies of the code it was working on.
     for folder in Path(tempfile.gettempdir()).glob("jungle-*"):
@@ -92,8 +112,9 @@ def run_docker(
 
     mapped = [part.replace(str(RULES), "/rules") for part in command]
     name = f"scan-{rnd.token_hex(6)}"
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent"}
     try:
-        return run_local([
+        done = run_capped([
             "docker", "run", "--rm", "--name", name, "--log-driver", "none",
             *(store_network() if network else ["--network", "none"]), "--read-only",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -101,10 +122,20 @@ def run_docker(
             "--tmpfs", "/tmp:size=256m", "--user", "65534:65534",
             "-v", f"{project.resolve()}:/project:ro", "-v", f"{RULES}:/rules:ro",
             "-w", "/project", "check-tools:0.2.0", *mapped,
-        ], project)
+        ], cwd=project, env=env, timeout=TIMEOUT)
+    except FileNotFoundError as exc:
+        raise ScanError("Docker is not installed.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ScanError(f"{command[0]} ran out of time.") from exc  # the name of the tool, not "docker"
     finally:
         # Killing the command does not stop the container.
-        run_capped(["docker", "rm", "-f", name], timeout=60)
+        try:
+            run_capped(["docker", "rm", "-f", name], timeout=60)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass  # the error above already says why
+    if done.returncode == 125:  # Docker itself could not start it: no image, or the daemon is off
+        raise ScanError(NOT_BUILT)
+    return done
 
 
 def read_json(text: str, tool: str):

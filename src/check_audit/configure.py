@@ -47,7 +47,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(prog="check-configure", description=__doc__)
     parser.add_argument("--provider", default="cortensor-portal")
-    parser.add_argument("--model", default="gemma4")
+    parser.add_argument("--model", default="oss-20b", help="the model that writes the joined line; it has to call a tool")
     parser.add_argument("--comparer", default="", help="a second model that compares the notes, such as gemma4")
     parser.add_argument("--path", type=Path, default=Path(".openminion/agents.json"))
     parser.add_argument("--base-url", default="", help="only to measure through a local proxy")

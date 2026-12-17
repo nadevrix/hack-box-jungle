@@ -100,7 +100,9 @@ def audit(
                         elif goal.id == "start":
                             rows = _start(running, project)
                         else:
-                            rows = run_goal(goal, project, files, run)
+                            partly: list[str] = []
+                            rows = run_goal(goal, project, files, run, partly)
+                            note.note = " ".join(partly)
                         if rows is None:
                             note.state = "not_needed"
                             if goal.id == "start" and any(f.endswith("package.json") for f in files):
@@ -228,7 +230,10 @@ def _outside(
         return []
 
     names = {g.id for g in goals}
-    known = routes(project)
+    try:
+        known = routes(project)
+    except OSError:
+        known = []  # a file we could not read: the tools still find pages by themselves
 
     def probe() -> list[Finding]:
         report = running.probe(known)

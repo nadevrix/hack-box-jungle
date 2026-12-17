@@ -8,7 +8,7 @@ from .catalog import GOALS, PACKS
 from .engine import Minds, audit, minds_for
 from .intake import IntakeError
 from .report import to_markdown
-from .scanners import run_docker, run_local
+from .scanners import ScanError, run_docker, run_local
 
 
 def main() -> int:
@@ -37,7 +37,7 @@ def main() -> int:
             run=run_local if args.no_docker else run_docker,
             progress=lambda news: isinstance(news, str) and print(news, file=sys.stderr),
         )
-    except IntakeError as exc:
+    except (IntakeError, ScanError) as exc:
         print(exc, file=sys.stderr)
         return 2
     text = to_markdown(args.source, report.results, report.unread)

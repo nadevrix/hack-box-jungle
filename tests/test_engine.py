@@ -6,7 +6,7 @@ import pytest
 from check_audit.catalog import GOALS, files_of, run_goal, useful
 from check_audit.engine import Minds, audit, join_later
 from check_audit.intake import IntakeError, fetch
-from check_audit.models import Finding, Review, CheckResult, ReviewedFinding
+from check_audit.models import CheckResult, Finding, GoalResult, Review, ReviewedFinding
 from check_audit.notebook import pile
 from check_audit.report import to_markdown
 from check_audit.scanners import ScanError, scan_secrets, run_local
@@ -126,7 +126,23 @@ def test_what_nobody_read_is_said_aloud(tmp_path):
     report = audit(str(root), ["bandit", "start", "errors"], Minds())
     assert report.unread == {"Gno": 1}
     assert [r.outcome for r in report.results] == ["not_needed", "not_checked", "not_checked"]
-    assert "1 Gno files" in to_markdown("x", report.results, report.unread)
+    assert "1 Gno file:" in to_markdown("x", report.results, report.unread)
+
+
+def test_a_file_that_bandit_cannot_read_is_not_called_clear(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "old.py").write_text("print 'python 2'\n")
+    report = audit(str(root), ["bandit"], Minds())
+    note = report.results[0].goals[0].note
+    assert "could not read 1 Python file" in note
+    assert "could not read 1 Python file" in to_markdown("x", report.results)
+
+
+def test_one_tool_with_five_jobs_is_named_once():
+    goals = [GoalResult(goal=name, tool="Jungle probe", state="ran") for name in ("errors", "private", "input")]
+    text = to_markdown("x", [CheckResult(check="outside", outcome="pass", summary="", goals=goals)])
+    assert text.count("Jungle probe ran") == 1
 
 
 def test_one_blade_of_a_tool(project):
