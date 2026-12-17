@@ -33,6 +33,34 @@ def test_finds_how_to_start(tmp_path):
     assert make_plan(write(tmp_path / "d", util_py="x = 1\n")).kind == "none"
 
 
+def test_an_app_in_a_folder_starts_from_that_folder(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    write(root / "backend", app_py="from flask import Flask\napp = Flask(__name__)\n", requirements_txt="flask\n")
+    plan = make_plan(root)
+    assert plan.folder == "backend" and plan.command[3:5] == ["--app", "app:app"]
+    assert requirements(root, plan.folder) == (["flask"], [])  # the list next to the app, not the top of the repo
+
+
+def test_a_folder_named_like_a_file_is_not_read(tmp_path):
+    root = write(tmp_path / "p", app_py="from flask import Flask\napp = Flask(__name__)\n")
+    for name in ("static/vendor/chart.js", "old.py", "package.json"):
+        (root / name).mkdir(parents=True)
+    assert make_plan(root).kind == "web" and routes(root) == []
+
+
+def test_a_command_that_wants_arguments_is_not_a_danger(tmp_path):
+    root = write(tmp_path / "p", main_py="import argparse\n")
+    launch = Launch(Plan("script", ["python", "main.py"], "main.py"), False, "run", "usage: main.py [-h] file\nmain.py: error: the following arguments are required: file")
+    assert crash_finding(launch, root).tool_severity == "low"
+
+
+def test_a_log_cannot_make_us_look_outside_the_project(tmp_path):
+    root = write(tmp_path / "p", app_py="x = 1\n")
+    launch = Launch(Plan("web", [], "app.py"), False, "run", 'File "/work/../../../../../../etc/passwd", line 7\nValueError: no')
+    assert crash_finding(launch, root).file == "app.py"
+
+
 def test_only_plain_packages_are_installed(tmp_path):
     root = write(tmp_path / "a", requirements_txt=(
         "flask==3.0  # web\nuvicorn[standard]>=0.30\n-e .\n--index-url http://evil\n"

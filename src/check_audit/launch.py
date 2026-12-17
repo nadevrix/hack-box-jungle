@@ -9,11 +9,13 @@ Two containers, so that untrusted code never has a network:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets as rnd
 import subprocess
-import time
 import tempfile
+import threading
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +23,8 @@ from pathlib import Path
 from .models import Finding
 from .scanners import ScanError, mask, store_network
 from .shell import MAX_OUTPUT, run_capped
+
+log = logging.getLogger(__name__)
 
 IMAGE = "check-runner:0.1.0"
 NODE_IMAGE = "node:24-slim"
@@ -31,6 +35,9 @@ INSTALL_SECONDS = 300
 START_SECONDS = 40
 BUILD_SECONDS = 360  # a JavaScript project is built before it starts
 SCRIPT_SECONDS = 20
+DISK_SECONDS = 15  # how often we look at the size of what a JavaScript project wrote
+MAX_DISK_MB = 3000
+TOO_BIG = "This project is too big for our closed box."
 MAX_REQUIREMENTS = 200
 _SKIP = {"tests", "test", "docs", "examples", "node_modules", ".venv", "venv"}
 _WEB = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(Flask|FastAPI)\(", re.M)
@@ -48,7 +55,7 @@ class Plan:
     entry: str = ""
     extra: list[str] = field(default_factory=list)
     node: bool = False
-    folder: str = ""  # where package.json is, inside the project
+    folder: str = ""  # where it is started from, inside the project: the folder of package.json, or of the Python app
 
 
 @dataclass
@@ -61,17 +68,23 @@ class Launch:
     log: str = ""
 
 
-def _docker(*args: str, timeout: int = 60, limit: int = MAX_OUTPUT) -> subprocess.CompletedProcess[str]:
+def _docker(*args: str, timeout: int | None = None, limit: int = MAX_OUTPUT) -> subprocess.CompletedProcess[str]:
+    """Who gives a time limit handles ``TimeoutExpired``. For the short commands, a slow Docker is our problem."""
+
     try:
-        return run_capped(["docker", *args], timeout=timeout, limit=limit)
+        return run_capped(["docker", *args], timeout=timeout or 60, limit=limit)
     except FileNotFoundError as exc:
         raise ScanError("Docker is not installed.") from exc
+    except subprocess.TimeoutExpired as exc:
+        if timeout:
+            raise
+        raise ScanError("Docker did not answer in time.") from exc
 
 
 def _sources(project: Path) -> list[Path]:
     files = [
         path for path in project.rglob("*.py")
-        if not _SKIP & set(path.relative_to(project).parts[:-1])
+        if path.is_file() and not _SKIP & set(path.relative_to(project).parts[:-1])  # a folder can be called x.py
     ]
     return sorted(files, key=lambda p: (len(p.parts), p.name not in {"app.py", "main.py"}, str(p)))
 
@@ -95,15 +108,22 @@ def _python_plan(project: Path) -> Plan:
         if not found:
             continue
         relative = path.relative_to(project)
-        module = ".".join(relative.with_suffix("").parts).removesuffix(".__init__")
-        if not re.fullmatch(r"[\w.]+", module):
+        # An app in backend/app.py is started from backend/, where its own imports work.
+        # Folders with __init__.py are part of the name of the module, so we stop above them.
+        base = path.parent
+        while base != project and (base / "__init__.py").is_file():
+            base = base.parent
+        folder = base.relative_to(project).as_posix()
+        module = ".".join(path.relative_to(base).with_suffix("").parts).removesuffix(".__init__")
+        if not re.fullmatch(r"[\w.]+", module) or not re.fullmatch(r"[\w./-]+", folder):
             continue
+        folder = "" if folder == "." else folder
         target = f"{module}:{found[1]}"
         if found is factory or found[2] == "Flask":
             command = ["python", "-m", "flask", "--app", target, "run", "--host", "127.0.0.1", "--port", "8000"]
-            return Plan("web", command, str(relative))
+            return Plan("web", command, str(relative), folder=folder)
         command = ["python", "-m", "uvicorn", target, "--host", "127.0.0.1", "--port", "8000"]
-        return Plan("web", command, str(relative), ["uvicorn"])
+        return Plan("web", command, str(relative), ["uvicorn"], folder=folder)
     if (project / "manage.py").is_file():
         return Plan("web", ["python", "manage.py", "runserver", "127.0.0.1:8000", "--noreload"], "manage.py")
     for name in ("main.py", "app.py", "run.py"):
@@ -171,7 +191,7 @@ def _inside(project: Path, wanted: Path) -> bool:
 def _package(path: Path) -> dict:
     try:
         data = json.loads(path.read_text("utf-8", errors="replace"))
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, OSError):  # OSError: a folder called package.json
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -231,16 +251,26 @@ def _lock_row(place: str, row: object) -> dict | None:
     return new
 
 
-def requirements(project: Path) -> tuple[list[str], list[str]]:
+def requirements_file(project: Path, folder: str = "") -> Path | None:
+    """The list of packages nearest to the app: next to it first, then at the top of the project."""
+
+    for place in dict.fromkeys([project / folder, project]):
+        for name in ("requirements.txt", "pyproject.toml"):
+            if (place / name).is_file():
+                return place / name
+    return None
+
+
+def requirements(project: Path, folder: str = "") -> tuple[list[str], list[str]]:
     """Return the packages to install, and the lines refused because they are not plain."""
 
     lines: list[str] = []
-    listed = project / "requirements.txt"
-    if listed.is_file():
+    listed = requirements_file(project, folder)
+    if listed and listed.name == "requirements.txt":
         lines = listed.read_text("utf-8", errors="replace").splitlines()
-    elif (project / "pyproject.toml").is_file():
+    elif listed:
         try:
-            data = tomllib.loads((project / "pyproject.toml").read_text("utf-8", errors="replace"))
+            data = tomllib.loads(listed.read_text("utf-8", errors="replace"))
             lines = [str(x) for x in data.get("project", {}).get("dependencies", [])]
         except (tomllib.TOMLDecodeError, AttributeError, TypeError):
             lines = []
@@ -268,15 +298,39 @@ class Running:
         self.launch: Launch | None = None
         self.launch_node = False
         self._cannot = ""  # why our side could not even try
+        self._closed = threading.Event()
+        self._too_big = False
 
     def __enter__(self) -> "Running":
-        _docker("volume", "create", self._name)
-        return self
+        return self  # nothing is made until somebody asks to start it
 
     def __exit__(self, *_: object) -> None:
-        for name in (f"{self._name}-get", f"{self._name}-see", self._name):
-            _docker("rm", "-f", name)
-        _docker("volume", "rm", "-f", self._name)
+        self._closed.set()
+        try:
+            for name in (f"{self._name}-get", f"{self._name}-see", self._name):
+                _docker("rm", "-f", name)
+            _docker("volume", "rm", "-f", self._name)
+        except ScanError:
+            log.warning("Could not remove what %s left in Docker", self._name)
+
+    def _watch_disk(self) -> None:
+        """A JavaScript project builds in a real volume, and Docker cannot cap its size.
+
+        So we look at it while the project runs, and stop the project when it wrote too much.
+        """
+
+        while not self._closed.wait(DISK_SECONDS):
+            try:
+                size = _docker("exec", self._name, "du", "-sm", "/work").stdout.split()
+            except ScanError:
+                continue
+            if size and size[0].isdigit() and int(size[0]) > MAX_DISK_MB:
+                self._too_big = True
+                try:
+                    _docker("kill", self._name)
+                except ScanError:
+                    pass
+                return
 
     def start(self) -> Launch:
         if self._cannot:
@@ -285,6 +339,8 @@ class Running:
             try:
                 launch = self._start()
                 ours = next((text for sign, text in _OUR_LIMITS if re.search(sign, launch.log)), "")
+                if self._too_big:
+                    raise ScanError(TOO_BIG)
                 if ours and not launch.started:
                     raise ScanError(ours)
             except ScanError as exc:
@@ -302,13 +358,15 @@ class Running:
         self.launch_node = plan.node
         if plan.kind == "none":
             return Launch(plan, False, "start")
+        if _docker("volume", "create", self._name).returncode != 0:
+            raise ScanError("The container for running projects is not ready.")
         if plan.node:
             clean, refused, lock = clean_package(self._project / plan.entry)
             failed = self._install_node(plan, clean, lock)
             if failed:
                 return Launch(plan, False, "install", failed)
             return self._note(self._run(plan), refused)
-        wanted, refused = requirements(self._project)
+        wanted, refused = requirements(self._project, plan.folder)
         packages = [*wanted, *plan.extra]
         if packages:
             failed = self._install(packages)
@@ -376,16 +434,18 @@ class Running:
         inside = (
             'tar -C /src --exclude=node_modules --exclude=package-lock.json -cf - . | tar -C /work --no-same-owner -xf - 2>/dev/null; '
             'cd "/work/$0" && exec "$@"'
-        ) if plan.node else 'cp -r /src/. /work/ && cd /work && exec "$@"'
+        ) if plan.node else 'cp -r /src/. /work/ && cd "/work/$0" && exec "$@"'
         done = _docker(
             "run", "-d", "--name", self._name, "--network", "none", "--read-only",
             "--log-driver", "local", "--log-opt", "max-size=5m", "--log-opt", "max-file=1", "--log-opt", "compress=false",
             "--user", "65534:65534", *where, "-e", "HOME=/tmp", "-e", "PORT=8000",
             "-v", f"{self._project.resolve()}:/src:ro",
-            NODE_IMAGE if plan.node else IMAGE, "sh", "-c", inside, plan.folder or "run", *plan.command,
+            NODE_IMAGE if plan.node else IMAGE, "sh", "-c", inside, plan.folder or ".", *plan.command,
         )
         if done.returncode != 0:
             raise ScanError("The container could not be started.")
+        if plan.node:
+            threading.Thread(target=self._watch_disk, name="jungle-disk", daemon=True).start()
         limit = BUILD_SECONDS if plan.node else START_SECONDS if plan.kind == "web" else SCRIPT_SECONDS
         end = time.monotonic() + limit
         while time.monotonic() < end:
@@ -524,7 +584,7 @@ def _node_routes(project: Path) -> list[str]:
     """Next.js names its pages with folders. Express writes them in the code."""
 
     found: list[str] = []
-    files = [p for p in project.rglob("*") if p.suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs"}]
+    files = [p for p in project.rglob("*") if p.suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs"} and p.is_file()]  # chart.js can be a folder
     for path in sorted(p for p in files if not _SKIP & set(p.relative_to(project).parts))[:600]:
         parts = path.relative_to(project).with_suffix("").as_posix()
         page = re.search(r"(?:^|/)app/(.*/)?(?:page|route)$", parts)
@@ -552,9 +612,8 @@ def crash_finding(launch: Launch, project: Path) -> Finding:
         last += " " + lines[at + 1].strip()
     file, line = launch.plan.entry, 1
     if launch.step == "install":
-        file = launch.plan.entry if launch.plan.node else (
-            "requirements.txt" if (project / "requirements.txt").is_file() else "pyproject.toml"
-        )
+        listed = requirements_file(project, launch.plan.folder)
+        file = launch.plan.entry if launch.plan.node or not listed else listed.relative_to(project).as_posix()
         last = next((lines[n].strip() for n in errors if "No matching" in lines[n] or "Could not" in lines[n]), last)
         if launch.plan.node:
             last = next((l.strip() for l in lines if re.match(r"npm error (?!code)\w", l)), last)
@@ -562,30 +621,41 @@ def crash_finding(launch: Launch, project: Path) -> Finding:
         f"'{name}@" in launch.log for name in (_package(p).get("name") for p in project.rglob("package.json")) if name
     )
     for name, number in re.findall(r'File "/work/([^"]+)", line (\d+)', launch.log):
-        if (project / name).is_file():
+        if _own(project, name):
             file, line = name, int(number)
     if launch.plan.node and launch.step != "install":
         for name, number in re.findall(r"(?:/work/|\./|^)((?:[\w@()\[\]-]+/)*[\w.\[\]-]+\.[jt]sx?):(\d+)", launch.log, re.M):
             for path in (name, f"{launch.plan.folder}/{name}"):
-                if "node_modules" not in path and (project / path).is_file():
+                if "node_modules" not in path and _own(project, path):
                     file, line = path.removeprefix("./"), int(number)
     closed = re.search(r"gaierror|EAI_AGAIN|ENOTFOUND|fonts\.g(?:oogleapis|static)|Failed to fetch|name resolution|Name or service not known|Network is unreachable", launch.log)
     outside = re.search(r"EROFS|(?:ENOENT|EACCES)[^\n]*(?:mkdir|open) '/(?!work)|Read-only file system", launch.log)
     generated = re.search(r"@prisma/client|PrismaClient|prisma generate|\.prisma/", launch.log)
     missing = re.match(r"KeyError: '([A-Z][A-Z0-9_]+)'", last)
+    # A command that prints how to use it and leaves is not broken: it only wanted arguments.
+    usage = launch.plan.kind == "script" and re.search(r"(?im)^usage: ", launch.log)
     advice = (
         "It uses another package of this same repo, and for now we only install one package at a time." if family
         else "It uses Prisma, which downloads a program and writes code before the start. Our closed box does not do that, so we cannot tell if it starts." if generated
         else "It needs the internet to start, and our closed box has none. It may start fine on your computer." if closed
         else f"It needs the setting {missing[1]}, which we do not have. Write it in the README, and fail with a clear message." if missing
         else "It writes outside its own folder, and our closed box does not allow that. Read the folder from a setting." if outside
+        else "It is a command that asks for arguments, and we started it with none. That says nothing bad about it." if usage
         else ""
     )
     return Finding(
         fix=advice, id="runs-1", tool="Docker", rule=f"{launch.step}-failed", title=last[:200], file=file,
         line=line,
-        tool_severity="low" if closed or family or generated else "medium" if missing or outside else "high", evidence=launch.log,
+        tool_severity="low" if closed or family or generated or usage else "medium" if missing or outside else "high", evidence=launch.log,
     )
+
+
+def _own(project: Path, name: str) -> bool:
+    """Is this a file of the project? A log can name any path, and we must not go and look outside."""
+
+    root = project.resolve()
+    file = (root / name).resolve()
+    return file.is_relative_to(root) and file.is_file()
 
 
 def outside_findings(report: dict, hidden: set[str]) -> list[Finding]:
