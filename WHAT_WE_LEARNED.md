@@ -35,7 +35,9 @@ Fifteen warnings about our sample shop, from the code and from outside, all in o
 
 The same shop with the final design, one warning at a time with `gemma4`: in 10 minutes it joined two pairs and none wrong. One of them is the hard kind: Wapiti ran a command through `/ping` from outside, and Bandit had seen `shell=True` in `app.py`, line 29. `oss-20b` did not answer in time in that run, so those lines kept the words of the tools.
 
-These are small exams on our own samples. They show that the idea works, not how often it fails on other projects.
+On the live page, with the real project `nadevrix/michi-hack` (15 lines from five tools), the two models finished the whole job: `gemma4` found the two repeated pairs, and `oss-20b` wrote one line for each with its tool. It needed two tries in the background. The report had been readable since the tools finished.
+
+These are small exams on our own projects. They show that the idea works, not how often it fails on other projects.
 
 ## Feedback for OpenMinion
 

@@ -267,7 +267,7 @@ function found({ finding: f, review: v, lines, also, joined }, check) {
   return h("details", { className: `note ${v.verdict}${danger ? " danger" : ""}`, open: danger },
     h("summary", { className: "where" }, bold(check === "outside" ? f.file : `${f.file}, ${at.length > 1 ? t.linesWord : t.lineWord} ${at.slice(0, 8).join(", ")}${at.length > 8 ? "…" : ""}`), h("span", { className: `stamp ${tone}` }, judged ? `${t[v.verdict]}, ${t[v.severity]}` : t[v.severity]), h("h3", {}, joined || f.title)), v.reason ? h("p", {}, v.reason) : null, v.fix && v.verdict !== "false_alarm" ? h("p", {}, bold(`${t.fix} `), v.fix) : null,
     also?.length ? h("ul", { className: "also" }, joined ? h("li", {}, bold(`${t.foundBy} ${f.tool} (${f.rule}): `), f.title) : null, also.map((o) => h("li", {}, bold(`${t.alsoBy} ${o.tool} (${o.rule}): `), o.title, o.fix && o.fix !== v.fix ? h("span", {}, " ", bold(`${t.fix} `), o.fix) : null))) : null,
-    h("small", {}, `${t.foundBy} ${f.tool} (${f.rule})${v.reviewed_by !== f.tool && v.reviewed_by !== "nobody" ? `. ${t.by} ${v.reviewed_by}` : ""}`));
+    joined ? null : h("small", {}, `${t.foundBy} ${f.tool} (${f.rule})${v.reviewed_by !== f.tool && v.reviewed_by !== "nobody" ? `. ${t.by} ${v.reviewed_by}` : ""}`));
 }
 /* Who reads this knows security, or gives it to an AI that can fix it. */
 function copyButton(job) {
