@@ -8,7 +8,7 @@
 
 [![The cover of Hack Box Jungle: a jungle with a field for a GitHub link](docs/img/cover.jpg)](https://hack-box-jungle.pages.dev)
 
-**[Live page](https://hack-box-jungle.pages.dev)** · **[Demo video](https://youtu.be/rFqNUuIngI4)** · **[Building Blocks Tested](BUILDING_BLOCKS_TESTED.md)** · **[What We Learned](WHAT_WE_LEARNED.md)**
+**[Live page](https://hack-box-jungle.pages.dev)** · **[Demo video](https://youtu.be/rFqNUuIngI4)** · **[BUIDL on DoraHacks](https://dorahacks.io/build/55230)** · **[Building Blocks Tested](BUILDING_BLOCKS_TESTED.md)** · **[What We Learned](WHAT_WE_LEARNED.md)**
 
 Built for [Cortensor Hackathon #5](https://dorahacks.io/hackathon/2418/detail) on `openminion==0.1.27`.
 
