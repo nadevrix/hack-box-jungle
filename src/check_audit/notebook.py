@@ -150,7 +150,9 @@ def _can_match(a: Finding, b: Finding) -> bool:
         return False
     page, other = (a, b) if _PACK.get(a.goal) == "outside" else (b, a)
     if _PACK.get(page.goal) == "outside":
-        return _PACK.get(other.goal) in {"outside", "code"}
+        # A protection that the browser misses is a setting of the server, never a line of code.
+        header = page.goal == "headers" or (page.goal == "wapiti" and GOALS["wapiti"].blade_of(page.rule) == "wapiti.browser")
+        return _PACK.get(other.goal) in ({"outside"} if header else {"outside", "code"})
     return a.file == b.file
 
 

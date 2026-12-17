@@ -37,6 +37,8 @@ The same shop with the final design, one warning at a time with `gemma4`: in 10 
 
 On the live page, with the real project `nadevrix/michi-hack` (15 lines from five tools), the two models finished the whole job: `gemma4` found the two repeated pairs, and `oss-20b` wrote one line for each with its tool. It needed two tries in the background. The report had been readable since the tools finished.
 
+**It also made a mistake.** In `nadevrix/vela-cmc`, `gemma4` joined "a value is written into the page as HTML" with "Content-Security-Policy is missing". They are related, but they need two changes. We saw it by reading the report. Now code does not ask that kind of question: a missing browser protection is never compared with a line of code. Because every original note stays under the joined line, the mistake was easy to see.
+
 These are small exams on our own projects. They show that the idea works, not how often it fails on other projects.
 
 ## Feedback for OpenMinion

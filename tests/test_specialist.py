@@ -224,5 +224,8 @@ def test_only_questions_that_make_sense_are_asked():
         return Finding(id="", tool=tool, rule="r", title="t", file=file, line=1, tool_severity="low", goal=goal)
 
     action, code, page = note("Zizmor", "zizmor", "ci.yml"), note("Bandit", "bandit", "app.py"), note("Wapiti", "wapiti", "/ping")
+    page.rule = "command-execution"
     assert _can_match(code, page) and _can_match(page, note("Feroxbuster", "pages", "/admin"))
+    missing = page.model_copy(update={"rule": "content-security-policy-configuration"})
+    assert not _can_match(code, missing) and _can_match(missing, note("Jungle probe", "headers", "/"))
     assert not _can_match(action, page) and not _can_match(action, code) and not _can_match(code, code)
