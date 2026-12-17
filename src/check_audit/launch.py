@@ -386,8 +386,9 @@ class Running:
     def _watch_size(self) -> None:
         """Every fifteen seconds: how much did the project write? A measure that fails stops it too.
 
-        A JavaScript project installs and builds in a real volume, and Docker cannot cap its size without
-        root. So we look while it works, in two threads, so that a slow count never holds the quick look.
+        Packages are installed in a real volume, and a JavaScript project also builds in it. Docker cannot
+        cap its size without root. So we look while it works, in two threads, so that a slow count never
+        holds the quick look.
         """
 
         while not self._closed.wait(DISK_SECONDS):
@@ -441,11 +442,12 @@ class Running:
             return Launch(plan, False, "start")
         if _docker("volume", "create", self._name).returncode != 0:
             raise ScanError("The container for running projects is not ready.")
+        # From the install on, for Python and for JavaScript: pip and npm both write in this volume,
+        # and a list of packages chosen by a stranger can be as big as they want.
+        self._watchers = [threading.Thread(target=look, name="jungle-disk", daemon=True) for look in (self._watch_free, self._watch_size)]
+        for watcher in self._watchers:
+            watcher.start()
         if plan.node:
-            # From the install on: npm writes in the same volume.
-            self._watchers = [threading.Thread(target=look, name="jungle-disk", daemon=True) for look in (self._watch_free, self._watch_size)]
-            for watcher in self._watchers:
-                watcher.start()
             clean, refused, lock = clean_package(self._project / plan.entry)
             failed = self._install_node(plan, clean, lock)
             if self._too_big:
@@ -457,6 +459,8 @@ class Running:
         packages = [*wanted, *plan.extra]
         if packages:
             failed = self._install(packages)
+            if self._too_big:
+                raise ScanError(TOO_BIG)
             if failed:
                 return Launch(plan, False, "install", failed)
         return self._note(self._run(plan), refused)
