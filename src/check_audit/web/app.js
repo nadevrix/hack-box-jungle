@@ -49,18 +49,46 @@ const CAST = [
   ["macaw-fly", "a1", 26], ["toucan", "a2", 16], ["panther", "a3", 11],
   ["macaws", "b1", 18], ["jaguar", "b2", 12], ["morpho", "b4", 34],
 ];
-/* Most people already work with an AI: one sentence, and it does the rest. */
+/* Copying can fail: an old browser, a page opened inside another app, a phone that asks first.
+   So the button is only a shortcut. The words are always on the page too, big and ready to select by hand. */
+async function toClipboard(text, field) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* the older way, below */ }
+  try { field.focus(); field.select(); field.setSelectionRange(0, text.length); return document.execCommand("copy"); } catch { return false; }
+}
+function copySheet({ title, lead, steps, text, face = "explorer", tryNow = false }) {
+  const field = h("textarea", { className: "words-box", readOnly: true, spellcheck: false, rows: Math.min(11, Math.max(3, Math.ceil(text.length / 46))), value: text, "aria-label": title, onfocus: () => { field.select(); field.scrollTop = 0; } });
+  const said = h("p", { className: "said", role: "status" });
+  const press = async (quiet) => {
+    const done = await toClipboard(text, field);
+    if (!done && quiet === true) return;
+    said.textContent = done ? t.copyDone : t.copyByHand;
+    said.className = `said ${done ? "ok" : "hand"}`;
+    again.textContent = done ? t.copied : t.copyThis;
+    if (!done) { field.focus(); field.select(); }
+  };
+  const again = h("button", { type: "button", className: "btn", onclick: press }, t.copyThis);
+  const sheet = h("dialog", { className: "tools paste", "aria-label": title, onclick: (event) => { if (event.target === sheet) sheet.close(); }, onclose: () => sheet.remove() },
+    h("header", {}, img(face), h("h2", {}, title)),
+    h("div", { className: "inside" }, lead ? h("p", {}, lead) : null, h("ol", { className: "how-to" }, steps.map((step) => h("li", {}, step))), field, said),
+    h("footer", {}, h("button", { type: "button", className: "btn stone", onclick: () => sheet.close() }, t.close), again));
+  document.body.append(sheet);
+  sheet.showModal();
+  field.style.height = `${Math.min(field.scrollHeight + 8, innerHeight * 0.42)}px`; // all the words in sight, when they fit
+  again.focus();
+  field.scrollTop = 0;
+  if (tryNow) press(true);
+}
+/* Most people already work with an AI: one message, and it does the rest. */
 function forYourAi() {
-  const node = h("button", { type: "button", className: "for-ai", onclick: async () => {
-    const project = REPO.test(link) ? link : "https://github.com/you/project";
-    try { await navigator.clipboard.writeText(t.askAi(location.origin, project)); node.textContent = t.askCopied; } catch { location.href = "/llms.txt"; return; }
-    setTimeout(() => { node.textContent = t.askButton; }, 3500);
+  return h("button", { type: "button", className: "for-ai", "aria-haspopup": "dialog", onclick: () => {
+    const typed = $("#repo")?.value.trim() ?? "";
+    const project = REPO.test(typed) ? typed : REPO.test(link) ? link : "";
+    copySheet({ title: t.askTitle, lead: project ? t.askLead : `${t.askLead} ${t.askTip}`, steps: t.askSteps, text: project ? t.askAi(location.origin, project) : t.askAiHere(location.origin) });
   } }, t.askButton);
-  return node;
 }
 function home() {
   const error = h("p", { className: "error", role: "alert", hidden: true });
-  const repo = h("input", { type: "url", id: "repo", placeholder: "https://github.com/you/project", autocomplete: "off", spellcheck: false, value: link, oninput: () => { error.hidden = true; } });
+  const repo = h("input", { type: "url", id: "repo", inputMode: "url", autocapitalize: "off", placeholder: "https://github.com/you/project", autocomplete: "off", spellcheck: false, value: $("#repo")?.value || link, oninput: () => { error.hidden = true; } });
   const form = h("form", {
     className: "nest", noValidate: true,
     onsubmit: (event) => {
@@ -77,8 +105,25 @@ function home() {
       h("div", { className: "words" }, h("h1", {}, t.title), h("p", {}, t.lead)),
       h("div", { className: "stage" }, img("explorer", "explorer"), form, error, h("div", { className: "ways" }, forYourAi(), me ? h("a", { className: "for-ai", href: "/private" }, me.login ? `${t.privateTitle}: ${me.login}` : t.privateTitle) : null)),
       img("leaf-a", "leaf l1", { "data-depth": 46 }), img("leaf-b", "leaf l2", { "data-depth": 52 }), img("leaf-b", "leaf l3", { "data-depth": 40 }), img("leaf-a", "leaf l4", { "data-depth": 26 }),
-      h("a", { className: "credits", href: "/credits.txt" }, t.credits)));
+      h("a", { className: "down", href: "#how" , onclick: (event) => { event.preventDefault(); $("#how").scrollIntoView({ behavior: "smooth" }); } }, t.howLink)),
+    h("section", { className: "after", id: "how" },
+      h("h2", {}, t.howHead),
+      h("ol", { className: "path" }, t.howSteps.map(([title, text], n) => h("li", {}, img(HOW[n], "sticker"), h("b", { "aria-hidden": "true" }, String(n + 1)), h("h3", {}, title), h("p", {}, text)))),
+      h("div", { className: "facts" },
+        h("article", {}, h("h3", {}, t.toolsHead), h("p", {}, t.toolsText), h("ul", { className: "ran" }, TOOLS.map((name) => h("li", {}, bold(name))))),
+        h("article", {}, h("h3", {}, t.aiHead), h("p", {}, t.aiLong), h("p", {}, h("a", { href: "/rules" }, t.rulesLink))))));
 }
+const HOW = ["macaw-blue", "python", "frog", "jaguar"];
+const TOOLS = ["Gitleaks", "Trivy", "Bandit", "Semgrep", "OSV-Scanner", "Hadolint", "ShellCheck", "Zizmor", "Feroxbuster", "Wapiti"];
+
+/* The rules: what we take, what we keep and what we promise. Short, so that people read them. */
+function rules() {
+  page("choose rules",
+    h("div", { className: "panel-head" }, h("h1", {}, t.rulesTitle), h("p", {}, t.rulesLead)),
+    h("div", { className: "private" }, t.rules.map(([title, rows]) => h("section", { className: "sheet" }, h("h2", {}, title), h("ul", {}, rows.map((row) => h("li", {}, row))))),
+      h("section", { className: "sheet" }, h("h2", {}, t.rulesAsk), h("p", {}, t.rulesAskText, " ", h("a", { href: `${SOURCE}/issues`, rel: "noopener" }, "GitHub"), ". ", t.rulesHole, " ", h("a", { href: `${SOURCE}/blob/main/SECURITY.md`, rel: "noopener" }, "SECURITY.md"), "."))));
+}
+const SOURCE = "https://github.com/nadevrix/hack-box-jungle";
 
 /* First a look at the names of the files, so the panel fits this project. */
 async function lookInside() {
@@ -104,7 +149,8 @@ async function lookInside() {
 
 /* 2. The panel: a question in plain words outside, the tools inside. */
 function choose() {
-  if (!REPO.test(link)) return go("/");
+  if (!REPO.test(link)) return go("/", true);
+  if (!packs.length) return message(t.offlineTitle, t.offline, "explorer", "", h("button", { type: "button", className: "btn", onclick: () => location.reload() }, t.retry));
   if (lookedAt !== link) return lookInside();
   const list = h("ul", { className: "order" });
   const error = h("p", { className: "error", role: "alert", hidden: true });
@@ -131,7 +177,7 @@ function choose() {
     chosen.forEach((id) => body.append("goals", id));
     try {
       const reply = await fetch("/api/audits", { method: "POST", body });
-      const data = await reply.json();
+      const data = await reply.json().catch(() => ({}));
       if (!reply.ok) throw new Error(typeof data.detail === "string" ? t.why[data.detail] ?? data.detail : t.offline);
       link = ""; store.set("link", "");
       go("/line");
@@ -250,6 +296,7 @@ function steps(job) {
   }), row("explorer", t.aiWork, thinking ? doing(job) : t.aiText, thinking ? "now" : "later", thinking ? t.working : t.waitingWord));
 }
 const opened = new Set();
+const watching = new Set(); // the projects on the screen of the line
 function showLine() {
   const jobs = mine.jobs.filter(active).reverse();
   const key = JSON.stringify([lang, "line", mine.awake, mine.in_line, jobs.map((j) => [j.id, j.state, j.ahead, j.step, j.results.length])]);
@@ -329,13 +376,13 @@ function found({ finding: f, review: v, lines, also, joined }, check) {
 }
 /* Who reads this knows security, or gives it to an AI that can fix it. */
 function copyButton(job) {
-  const node = h("button", { type: "button", className: "btn wide", onclick: async () => {
-    try {
-      const text = await (await fetch(`/api/audits/${job.id}/report.md`)).text();
-      await navigator.clipboard.writeText(`${t.forAi}\n\n${text}`);
-      node.textContent = t.copied;
-    } catch { node.textContent = t.notCopied; }
-    setTimeout(() => { node.textContent = t.copy; }, 2500);
+  const node = h("button", { type: "button", className: "btn wide", "aria-haspopup": "dialog", onclick: async () => {
+    node.disabled = true;
+    const reply = await fetch(`/api/audits/${job.id}/report.md`).catch(() => null);
+    const text = reply?.ok ? await reply.text() : "";
+    node.disabled = false;
+    if (!text) { node.textContent = t.offline; setTimeout(() => { node.textContent = t.copy; }, 3500); return; }
+    copySheet({ title: t.reportTitle, steps: t.reportSteps, text: `${t.forAi}\n\n${text}`, face: FACE[outcome(job)], tryNow: true });
   } }, t.copy);
   return node;
 }
@@ -365,6 +412,7 @@ function showReport(job) {
   const count = (...levels) => all.filter((r) => levels.includes(r.severity)).length;
   const title = { fail: t.failTitle(serious(job)), review: t.reviewTitle, pass: t.passTitle, none_: t.noneTitle }[kind];
   const text = { fail: t.failText, review: t.reviewText, pass: t.passText, none_: t.noneText }[kind];
+  document.title = `${job.name} · Hack Box Jungle`;
   page(`answer ${kind}`,
     h("section", { className: `reveal ${kind}` }, img(FACE[kind]), h("div", {}, h("p", { className: "name" }, job.name), h("h1", {}, title), h("p", {}, text))),
     h("div", { className: "workbench" },
@@ -381,11 +429,14 @@ function showReport(job) {
 /* 5. Private projects: GitHub gives the permission, and a key lets the person's AI use it. */
 const send = (path, method = "POST") => fetch(path, { method }).then(async (reply) => ({ ok: reply.ok, ...(await reply.json().catch(() => ({}))) })).catch(() => ({ ok: false, detail: t.offline }));
 async function copy(node, text, again) {
-  try { await navigator.clipboard.writeText(text); node.textContent = t.copied; } catch { node.textContent = t.notCopied; }
+  const field = h("textarea", { className: "hide", value: text });
+  node.after(field);
+  node.textContent = (await toClipboard(text, field)) ? t.copied : t.notCopied;
+  field.remove();
   setTimeout(() => { node.textContent = again; }, 2500);
 }
 function showPrivate() {
-  if (!me) return go("/");
+  if (!me) return go("/", true);
   const box = h("div", { className: "private" });
   page("choose", h("div", { className: "panel-head" }, h("h1", {}, t.privateTitle), h("p", {}, t.privateLead)), box);
   me.login ? signedIn(box) : signIn(box);
@@ -420,24 +471,28 @@ async function signedIn(box) {
   const edit = h("div", {});
   const install = `https://github.com/apps/${me.app}/installations/new`;
   const pick = h("a", { className: "btn", href: install, target: "_blank", rel: "noopener" }, t.reposPick);
+  const fail = h("p", { className: "error", role: "alert", hidden: true });
+  const failed = (said) => { fail.textContent = t.why[said.detail] ?? said.detail ?? t.offline; fail.hidden = false; };
+  let again = () => {};
   const leave = h("button", { type: "button", className: "btn stone", onclick: async () => {
     if (!confirm(t.leaveAsk)) return;
     const said = await send("/api/me", "DELETE");
-    if (said.ok) { me = { ...me, login: "", key: false }; showPrivate(); }
+    if (said.ok) { me = { ...me, login: "", key: false }; showPrivate(); } else failed(said);
   } }, t.leave);
   const makeKey = h("button", { type: "button", className: "btn", onclick: async () => {
     if (me.key && !confirm(t.keyAgain)) return;
+    fail.hidden = true;
     const said = await send("/api/key");
-    if (!said.ok) return;
+    if (!said.ok) return failed(said);
     me.key = true;
     const words = t.askPrivate(location.origin, said.key);
-    const copier = h("button", { type: "button", className: "btn", onclick: () => copy(copier, words, t.keyCopy) }, t.keyCopy);
+    const copier = h("button", { type: "button", className: "btn", "aria-haspopup": "dialog", onclick: () => copySheet({ title: t.keySheet, steps: t.keySteps, text: words }) }, t.keyCopy);
     place.replaceChildren(h("p", { className: "ticket key" }, said.key), h("p", {}, t.keyOnce), copier);
   } }, me.key ? t.keyNew : t.keyMake);
-  const dropKey = me.key ? h("button", { type: "button", className: "btn stone", onclick: async () => { if ((await send("/api/key", "DELETE")).ok) { me.key = false; showPrivate(); } } }, t.keyDrop) : null;
+  const dropKey = me.key ? h("button", { type: "button", className: "btn stone", onclick: async () => { const said = await send("/api/key", "DELETE"); if (said.ok) { me.key = false; showPrivate(); } else failed(said); } }, t.keyDrop) : null;
   box.replaceChildren(
-    h("section", { className: "sheet" }, h("h2", {}, `${t.hello} ${me.login}`), list, edit, h("div", { className: "acts" }, pick, h("button", { type: "button", className: "btn stone", onclick: () => showPrivate() }, t.reposAgain))),
-    h("section", { className: "sheet" }, h("h2", {}, t.keyTitle), h("p", {}, t.keyText), h("div", { className: "acts" }, makeKey, dropKey), place),
+    h("section", { className: "sheet" }, h("h2", {}, `${t.hello} ${me.login}`), list, edit, h("div", { className: "acts" }, pick, h("button", { type: "button", className: "btn stone", onclick: () => again() }, t.reposAgain))),
+    h("section", { className: "sheet" }, h("h2", {}, t.keyTitle), h("p", {}, t.keyText), h("div", { className: "acts" }, makeKey, dropKey), place, fail),
     h("section", { className: "sheet" }, h("h2", {}, t.leaveTitle), h("p", {}, t.leaveText), leave));
   const how = h("details", { open: true }, h("summary", {}, bold(t.howTitle)), h("ol", {}, t.how.map((row) => h("li", {}, row))));
   list.after(how);
@@ -457,6 +512,7 @@ async function signedIn(box) {
     list.replaceChildren(...(repos.length ? [h("p", {}, t.reposTap), h("ul", { className: "repos" }, repos.map((repo) => h("li", {}, h("button", { type: "button", onclick: () => { link = `https://github.com/${repo.name}`; store.set("link", link); go("/choose"); } }, bold(repo.name), h("span", { className: `stamp ${repo.private ? "review" : ""}` }, repo.private ? t.privateWord : t.publicWord)))))] : [h("p", {}, t.reposNone)]));
   }
   // The person goes to GitHub in another tab: when they come back, the list is already new.
+  again = ask;
   const back = () => { if (!box.isConnected) document.removeEventListener("visibilitychange", back); else if (!document.hidden) ask(); };
   document.addEventListener("visibilitychange", back);
   await ask();
@@ -464,7 +520,11 @@ async function signedIn(box) {
 
 /* Moving around */
 async function refresh() {
-  try { mine = await (await fetch("/api/mine")).json(); } catch { /* keep the last one */ }
+  try {
+    const reply = await fetch("/api/mine");
+    const data = await reply.json();
+    if (reply.ok && Array.isArray(data.jobs)) mine = data; // an error page is not a list: keep the last one
+  } catch { /* offline for a moment: keep the last one */ }
   const set = (id, n) => { $(id).textContent = n; $(id).hidden = !n; };
   set("#n-line", mine.jobs.filter(active).length);
   set("#n-answers", mine.jobs.filter((job) => !active(job)).length);
@@ -474,38 +534,63 @@ async function tick() {
   const path = location.pathname;
   await refresh();
   if (path !== location.pathname) return;
-  if (path === "/line") showLine();
+  if (path === "/line") {
+    const ready = mine.jobs.find((job) => watching.has(job.id) && !active(job));
+    watching.clear();
+    mine.jobs.filter(active).forEach((job) => watching.add(job.id));
+    if (ready) return go(`/r/${ready.id}`, true);
+    showLine();
+  } else watching.clear();
   if (path === "/answers") showAnswers();
   const id = path.match(/^\/r\/([\w-]+)$/)?.[1];
   if (id) {
     const reply = await fetch(`/api/audits/${id}`).catch(() => null);
-    const job = reply?.ok ? await reply.json() : { state: "gone" };
+    const job = reply?.ok ? await reply.json().catch(() => null) : reply?.status === 404 ? { state: "gone" } : null;
     if (path !== location.pathname) return;
-    if (active(job)) return go("/line");
+    if (!job) { // the network failed, which says nothing about the report: ask again
+      if (!drawn) message(t.offlineTitle, t.offline, "explorer");
+      timer = setTimeout(tick, 8000);
+      return;
+    }
+    if (active(job)) return go("/line", true);
     showReport(job);
     if (job.joined === false && !job.tired) timer = setTimeout(tick, 30000);
   }
-  if (mine.jobs.some(active) || path === "/line") clearTimeout(timer), timer = setTimeout(tick, 2500);
+  // Quick only while something moves. A resting jungle or a hidden tab does not need a question every two seconds.
+  const pace = document.hidden ? 0 : mine.jobs.some((job) => job.state === "running") ? 2500 : mine.awake === false ? 30000 : mine.jobs.some(active) ? 6000 : path === "/line" ? 15000 : 0;
+  if (pace) clearTimeout(timer), timer = setTimeout(tick, pace);
 }
-function route() {
-  clearTimeout(timer);
-  drawn = "";
+/* The words around the page: the menu and the foot. */
+function frame() {
   t = TEXT[lang];
   document.documentElement.lang = lang;
   for (const node of document.querySelectorAll("[data-t]")) node.textContent = t[node.dataset.t];
   $("#lang").textContent = t.other;
+  $("#lang").setAttribute("aria-label", t.otherLabel);
+}
+function route() {
+  clearTimeout(timer);
+  drawn = "";
+  frame();
   const path = location.pathname;
-  const here = path === "/line" ? "line" : path === "/answers" || path.startsWith("/r/") ? "answers" : "home";
+  const name = { "/choose": t.chooseTitle, "/line": t.lineTitle, "/answers": t.answersTitle, "/rules": t.rulesTitle, "/private": t.privateTitle }[path];
+  document.title = name ? `${name} · Hack Box Jungle` : "Hack Box Jungle";
+  const here = path === "/line" ? "line" : path === "/answers" || path.startsWith("/r/") ? "answers" : path === "/rules" ? "rules" : "home";
   for (const node of document.querySelectorAll("[data-nav]")) node.dataset.nav === here ? node.setAttribute("aria-current", "page") : node.removeAttribute("aria-current");
-  if (path === "/choose") choose(); else if (path === "/private") showPrivate(); else if (here === "home") home();
+  if (path === "/choose") choose(); else if (path === "/private") showPrivate(); else if (path === "/rules") rules(); else if (here === "home") home();
   tick();
 }
-function go(path) { history.pushState({}, "", path); route(); scrollTo(0, 0); }
+function go(path, instead = false) { history[instead ? "replaceState" : "pushState"]({}, "", path); route(); scrollTo(0, 0); }
 
-$("#lang").addEventListener("click", () => { lang = lang === "en" ? "es" : "en"; store.set("lang", lang); route(); });
+$("#lang").addEventListener("click", () => {
+  lang = lang === "en" ? "es" : "en"; store.set("lang", lang);
+  // A key or a code that is shown only once stays on the screen: only the frame changes until the person moves on.
+  if ($(".ticket")) frame(); else route();
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 document.addEventListener("click", (event) => {
   const a = event.target.closest("a[href^='/']");
-  if (!a || event.metaKey || event.ctrlKey || /^\/(api|credits)/.test(a.getAttribute("href"))) return;
+  if (!a || event.metaKey || event.ctrlKey || /^\/(api|credits|llms)/.test(a.getAttribute("href"))) return;
   event.preventDefault();
   go(a.getAttribute("href"));
 });
@@ -516,6 +601,12 @@ if (matchMedia("(hover: hover) and (prefers-reduced-motion: no-preference)").mat
     for (const node of document.querySelectorAll("[data-depth]")) node.style.translate = `${-x * node.dataset.depth}px ${-y * node.dataset.depth * 0.6}px`;
   }, { passive: true });
 }
-try { const reply = await fetch("/api/me"); if (reply.ok) me = await reply.json(); } catch { /* this server has no accounts */ }
-try { packs = (await (await fetch("/api/packs")).json()).filter((pack) => pack.id in ANIMAL); } catch { packs = []; }
+/* The cover needs nothing from the server, so it is there at once. The rest waits for the list of tools. */
+const first = location.pathname;
+if (first === "/" || first === "/rules") route();
+await Promise.all([
+  fetch("/api/me").then(async (reply) => { if (reply.ok) me = await reply.json(); }).catch(() => { /* this server has no accounts */ }),
+  fetch("/api/packs").then(async (reply) => { packs = (await reply.json()).filter((pack) => pack.id in ANIMAL); }).catch(() => { packs = []; }),
+]);
+lookedAt = "";
 route();

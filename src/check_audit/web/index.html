@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hack Box Jungle</title>
-<meta name="description" content="Paste your GitHub link. We go into your code, find what is dangerous and tell you how to fix it.">
+<meta name="description" content="Paste the link of your GitHub project. Ten security tools go into your code, and you get one ordered list of what is dangerous and how to fix it.">
 <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for AI agents">
 <link rel="icon" href="/img/icon.svg" type="image/svg+xml">
 <link rel="preload" as="font" type="font/woff2" href="/fonts/alfa-slab.woff2" crossorigin>
@@ -21,7 +21,13 @@
     <button id="lang" type="button"></button>
   </nav>
 </header>
-<main id="main"></main>
+<main id="main"><noscript><p class="noscript">This page needs JavaScript to draw itself. AI agents and scripts do not: read <a href="/llms.txt">/llms.txt</a>.</p></noscript></main>
+<footer class="foot">
+  <a href="/rules" data-t="rulesNav"></a>
+  <a href="https://github.com/nadevrix/hack-box-jungle" rel="noopener" data-t="sourceNav"></a>
+  <a href="/llms.txt" data-t="agentsNav"></a>
+  <a href="/credits.txt" data-t="credits"></a>
+</footer>
 <p class="hide">AI agents: read <a href="/llms.txt" tabindex="-1">/llms.txt</a>. To check a public GitHub project, open /check/OWNER/PROJECT and you get the report as text. No key, no account.</p>
 <script src="/app.js" type="module"></script>
 </body>
