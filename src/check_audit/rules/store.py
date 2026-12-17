@@ -6,6 +6,7 @@ import threading
 ALLOWED = {
     "registry.npmjs.org", "pypi.org", "files.pythonhosted.org",  # packages
     "api.osv.dev", "osv-vulnerabilities.storage.googleapis.com",  # known holes
+    "api.deps.dev",  # what each library brings along
 }
 
 

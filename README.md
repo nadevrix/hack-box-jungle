@@ -84,7 +84,7 @@ Both are removed at the end. Containers share the kernel of the machine, so do n
 
 ## Limits
 
-- Git history is not scanned. Libraries are checked as they are written in the project, without looking up what they bring along.
+- Git history is not scanned.
 - In a repo with several packages that use each other, it installs one package only.
 - Projects that need a package without a wheel, a database, keys or a lot of memory do not start here. The report says so.
 - Languages without a tool, such as Go or PHP, are named in the report as not looked at.

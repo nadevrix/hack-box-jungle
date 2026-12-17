@@ -211,7 +211,7 @@ GOALS = {goal.id: goal for goal in [
         ("login", r"token|random"), ("network", r"tls|cors"),
     )),
     Goal("osv", "deps", "OSV-Scanner", _LOCKS, (
-        "osv-scanner", "scan", "source", "-r", ".", "--format", "json", "--no-resolve",
+        "osv-scanner", "scan", "source", "-r", ".", "--format", "json",
     ), _osv, frozenset({0, 1}), network=True),
     Goal("trivy-config", "devops", "Trivy", _DOCKER + r"|\.(tf|tf\.json)$|(^|/)(docker-compose|compose|k8s|kubernetes|helm|Chart)[\w./-]*\.ya?ml$", (
         "trivy", "config", "--quiet", "--format", "json", "--skip-check-update", "--skip-version-check", ".",
