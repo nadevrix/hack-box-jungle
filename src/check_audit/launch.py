@@ -316,15 +316,25 @@ class Running:
     def _watch_disk(self) -> None:
         """A JavaScript project builds in a real volume, and Docker cannot cap its size.
 
-        So we look at it while the project runs, and stop the project when it wrote too much.
+        So we measure it while the project runs, and stop the project when it wrote too much.
+        The measuring is done from a container of ours, never from inside the project: there the
+        project could hide folders from us. If we cannot measure, we stop it too.
         """
 
         while not self._closed.wait(DISK_SECONDS):
+            size: list[str] = []
             try:
-                size = _docker("exec", self._name, "du", "-sm", "/work").stdout.split()
+                done = _docker(
+                    "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH",
+                    "--security-opt", "no-new-privileges", "--pids-limit", "32", "--memory", "128m",
+                    "-v", f"{self._name}:/v:ro", IMAGE, "du", "-sm", "/v",
+                )
+                size = done.stdout.split() if done.returncode == 0 else []
             except ScanError:
-                continue
-            if size and size[0].isdigit() and int(size[0]) > MAX_DISK_MB:
+                pass
+            if self._closed.is_set():
+                return  # the volume was removed under our feet: nothing to stop
+            if not size or not size[0].isdigit() or int(size[0]) > MAX_DISK_MB:
                 self._too_big = True
                 try:
                     _docker("kill", self._name)

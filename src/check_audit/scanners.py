@@ -75,7 +75,7 @@ def store_network() -> list[str]:
     return ["--network", _STORE, "-e", f"HTTPS_PROXY={door}", "-e", f"HTTP_PROXY={door}", "-e", f"https_proxy={door}"]
 
 
-_ONLY_ONE: list[object] = []  # the open lock file, kept for as long as this process lives
+_ONLY_ONE: list[int] = []  # the open lock file, kept for as long as this process lives
 
 
 def clean_leftovers() -> None:
@@ -83,11 +83,20 @@ def clean_leftovers() -> None:
 
     # Two programs can share this computer (check-web and check-kitchen). The second one must not
     # delete the project that the first one is working on, so only the first one cleans.
-    lock = open(Path(tempfile.gettempdir()) / "jungle.lock", "w")  # noqa: SIM115 - it stays open on purpose
+    # The lock is in a folder that only this user can write, when the system has one. It is opened
+    # without following links and without emptying it, so nobody can aim it at another file.
+    place = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / "jungle.lock"
     try:
+        lock = os.open(place, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError:
+        log.warning("The lock %s cannot be used, so nothing old is removed.", place)
+        return
+    try:
+        if os.fstat(lock).st_uid != os.getuid():
+            raise OSError("the lock belongs to somebody else")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        lock.close()
+        os.close(lock)
         log.warning("Another Hack Box Jungle is running here, so nothing old is removed.")
         return
     _ONLY_ONE.append(lock)

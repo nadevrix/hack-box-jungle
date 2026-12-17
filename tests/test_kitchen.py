@@ -60,6 +60,7 @@ def test_a_report_that_the_ai_has_not_finished_stays_until_then(tmp_path):
 
 
 def test_code_left_by_a_power_cut_is_deleted_at_the_next_start(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr("check_audit.scanners.run_capped", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     for name in ("jungle-ab12cd_9", "jungle-npm-ab12cd_9", "jungle-of-someone-else"):
@@ -72,12 +73,24 @@ def test_code_left_by_a_power_cut_is_deleted_at_the_next_start(tmp_path, monkeyp
 def test_a_second_program_on_this_computer_does_not_clean(tmp_path, monkeypatch):
     """check-web started while check-kitchen works must not delete the project in its hands."""
 
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr("check_audit.scanners.run_capped", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     clean_leftovers()  # the first one holds the lock
     (tmp_path / "jungle-ab12cd_9").mkdir()
     clean_leftovers()
     assert (tmp_path / "jungle-ab12cd_9").is_dir()
+
+
+def test_the_lock_is_never_followed_to_another_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr("check_audit.scanners.run_capped", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    (tmp_path / "diary.txt").write_text("mine")
+    (tmp_path / "jungle.lock").symlink_to(tmp_path / "diary.txt")
+    (tmp_path / "jungle-ab12cd_9").mkdir()
+    clean_leftovers()
+    assert (tmp_path / "diary.txt").read_text() == "mine" and (tmp_path / "jungle-ab12cd_9").is_dir()
 
 
 def test_thousands_of_warnings_are_cut_and_the_worst_stay():

@@ -135,7 +135,7 @@ def test_a_file_that_bandit_cannot_read_is_not_called_clear(tmp_path):
     (root / "old.py").write_text("print 'python 2'\n")
     report = audit(str(root), ["bandit"], Minds())
     note = report.results[0].goals[0].note
-    assert "could not read 1 Python file" in note
+    assert "could not read 1 Python file" in note and report.results[0].outcome == "review"
     assert "could not read 1 Python file" in to_markdown("x", report.results)
 
 

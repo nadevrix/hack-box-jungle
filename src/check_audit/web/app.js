@@ -419,7 +419,9 @@ function showReport(job) {
       h("div", {}, job.joined === false ? h("section", { className: "note unseen", role: "status" }, h("h3", {}, job.tired ? t.tiredTitle : t.lateTitle), h("p", {}, job.tired ? t.tiredText : t.lateText)) : null, unseen(job), job.results.map((r) => h("section", { className: "box" },
         h("header", {}, img(ANIMAL[r.check]), h("h2", {}, t.packs[r.check][0]), h("span", { className: `stamp ${r.outcome}` }, t[r.outcome])),
         h("ul", { className: "ran" }, r.goals.map((g) => h("li", { className: g.state, title: g.note }, bold(g.tool), ` ${t.goals[g.goal][0]}: ${g.state === "ran" ? g.found : t[g.state === "failed" ? "not_checked" : "not_needed"]}`))),
-        firstOnes(r.items, (item) => found(item, r.check)), r.items.length ? null : r.summary ? h("p", { className: "note" }, t.why[r.summary] ?? r.summary) : r.outcome === "pass" ? h("p", { className: "note" }, t.empty) : null,
+        firstOnes(r.items, (item) => found(item, r.check)),
+        // What a tool could not look at is said with or without findings: it must never hide behind them.
+        r.summary ? h("p", { className: "note unseen" }, t.why[r.summary] ?? r.summary) : r.items.length ? null : r.outcome === "pass" ? h("p", { className: "note" }, t.empty) : null,
         r.facts?.requests ? h("p", { className: "note" }, t.load(r.facts.requests, r.facts.failed, r.facts.p95_ms)) : null))),
       h("aside", { className: "map" }, h("h2", {}, t.summary),
         h("dl", {}, [[t.heavyCount, count("critical", "high")], [t.mediumCount, count("medium")], [t.lowCount, count("low")]].map(([a, b]) => h("div", {}, h("dt", {}, a), h("dd", {}, String(b))))),

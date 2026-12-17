@@ -193,9 +193,11 @@ def _settle(result: CheckResult, items: list[ReviewedFinding]) -> CheckResult:
         result.outcome = "not_needed"
     elif "failed" in states:
         result.outcome = "not_checked"
+    elif any(g.note for g in result.goals):
+        result.outcome = "review"  # a tool ran, but it did not see everything: that is not "clear"
     else:
         result.outcome = "pass"
-    result.summary = next((g.note for g in result.goals if g.note), "")
+    result.summary = " ".join(dict.fromkeys(g.note for g in result.goals if g.note))
     return result
 
 
