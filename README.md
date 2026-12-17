@@ -90,7 +90,7 @@ with Agent(config_path=config_path, name="hands", instructions=..., tools=[submi
 
 The agents do not decide if a warning is true, or how serious it is. We tried that and turned it off, because it was slow and we could not show that it was right. The severity comes from each tool, and code puts the list in order. The experiment is still there as `check-audit --judge`. [What We Learned](WHAT_WE_LEARNED.md) tells the whole story, with the results of the real models.
 
-**What broke, and how we worked around it:** [Building Blocks Tested](BUILDING_BLOCKS_TESTED.md) lists every OpenMinion block we used and nine findings. Each one has a workaround, and the ones we could isolate have a script or a test that reproduces them.
+**What broke, and how we worked around it:** [Building Blocks Tested](BUILDING_BLOCKS_TESTED.md) lists every OpenMinion block we used and sixteen findings, with every answer that Portal gave us by model. Three of them were new, and we reported them to OpenMinion with a script that reproduces each one with no key and no network: [#1272](https://github.com/openminion/openminion/issues/1272), [#1273](https://github.com/openminion/openminion/issues/1273), [#1274](https://github.com/openminion/openminion/issues/1274).
 
 ## Run it on your computer
 

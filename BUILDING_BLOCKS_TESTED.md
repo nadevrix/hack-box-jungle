@@ -2,6 +2,8 @@
 
 OpenMinion 0.1.27 from PyPI, Python 3.12, Linux x86_64. Models through Cortensor Portal unless noted.
 
+Sixteen findings. Three were new, and we reported them with a script that reproduces each one with no key and no network: [#1272](https://github.com/openminion/openminion/issues/1272), [#1273](https://github.com/openminion/openminion/issues/1273) and [#1274](https://github.com/openminion/openminion/issues/1274). The others were already known, and we link the report.
+
 | Block | How we used it | Result |
 |---|---|---|
 | `Agent` | Two roles: one compares with no tools and answers one number, the other one writes the list with a tool. A new agent for each question | Works |
@@ -27,7 +29,7 @@ OpenMinion 0.1.27 from PyPI, Python 3.12, Linux x86_64. Models through Cortensor
 
 **1. Long instructions are cut.** Our solved examples and half of the rules never reached the model. Already reported as [#811](https://github.com/openminion/openminion/issues/811). Workaround: keep `instructions` under about 600 characters and put the method in the message. Our test `test_full_turn_hides_secrets_and_keeps_every_instruction` fails if this comes back.
 
-**2. `context.identity_budget.total_tokens` cannot raise the limit.** Reported by us as [#ISSUE_BUDGET](https://github.com/openminion/openminion/issues/ISSUE_BUDGET). Setting 1200 still uses 160, because the code takes the smaller of the two.
+**2. `context.identity_budget.total_tokens` cannot raise the limit.** Reported by us as [#1272](https://github.com/openminion/openminion/issues/1272). Setting 1200 still uses 160, because the code takes the smaller of the two.
 
 ```bash
 python docs/repros/identity_budget_only_lowers.py
@@ -55,7 +57,7 @@ Expected: 1200 fits all 1,621 characters, or the setup warns that the value has 
 
 **9. Cancel frees the agent, not the network.** `cancel_event` stops our turn at once. On Portal, the question we left behind seems to keep its place: after a few cancelled questions, new ones got `router_capacity_full` for several minutes. So asking again has a price, and we send the same question twice at most.
 
-**10. The prompt names tools that the request does not offer.** With `Agent(tools=[submit_groups])` the request offers one function. The system prompt of the same request says "Use respond(answer=..., freshness=...) for a direct answer" and "Use the clarify tool", and lists `enabled_tools: agent.get, agent.list, browser, ... exec.run`. None of them is in `tools`. A model that obeys the prompt calls `respond`, and the turn ends with `ProviderError (openai response returned an unsupported tool)`. With `tools=[]` the request has no tools at all, and the prompt says the same. Reported by us as [#ISSUE_PROMPT](https://github.com/openminion/openminion/issues/ISSUE_PROMPT).
+**10. The prompt names tools that the request does not offer.** With `Agent(tools=[submit_groups])` the request offers one function. The system prompt of the same request says "Use respond(answer=..., freshness=...) for a direct answer" and "Use the clarify tool", and lists `enabled_tools: agent.get, agent.list, browser, ... exec.run`. None of them is in `tools`. A model that obeys the prompt calls `respond`, and the turn ends with `ProviderError (openai response returned an unsupported tool)`. With `tools=[]` the request has no tools at all, and the prompt says the same. Reported by us as [#1273](https://github.com/openminion/openminion/issues/1273).
 
 ```bash
 python docs/repros/prompt_names_tools_not_offered.py
@@ -69,7 +71,7 @@ the system prompt of that request says 'Use respond(': True
 
 On Portal this is the likely cause of an error we could not explain: `oss-20b` got 502 "Model returned a function that was not advertised in this request" four times, each after 156 to 182 seconds. Portal hides the name of the function, so we cannot prove that it was `respond`.
 
-**11. Settings of the default model connection are not used.** The config that `openminion setup` writes has each value in two places: in `providers.openai`, and in the `provider_config_overrides` of the agent's model connection, which is marked `"default": true`. When the two are different, the provider wins, so a setting written only in the connection does nothing. Workaround: [configure.py](src/check_audit/configure.py) writes every value in both places. Reported by us as [#ISSUE_CONNECTION](https://github.com/openminion/openminion/issues/ISSUE_CONNECTION).
+**11. Settings of the default model connection are not used.** The config that `openminion setup` writes has each value in two places: in `providers.openai`, and in the `provider_config_overrides` of the agent's model connection, which is marked `"default": true`. When the two are different, the provider wins, so a setting written only in the connection does nothing. Workaround: [configure.py](src/check_audit/configure.py) writes every value in both places. Reported by us as [#1274](https://github.com/openminion/openminion/issues/1274).
 
 ```bash
 python docs/repros/default_connection_overrides_ignored.py
