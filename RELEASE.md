@@ -8,3 +8,5 @@
 - One ordered list, where the AI joins what several tools say about the same problem
 - Page in English and Spanish, terminal command, and a Markdown report
 - One open address for AI agents, with its instructions in `/llms.txt`
+- A public page on Cloudflare that is always open, with a line that waits for our computer
+- Private projects: enter with GitHub, read-only, and a key for AI agents

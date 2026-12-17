@@ -1,0 +1,56 @@
+import threading
+
+from check_audit.engine import Report
+from check_audit.kitchen import Remote, serve
+from check_audit.models import CheckResult, Finding, Review, ReviewedFinding
+
+
+class Door:
+    """Plays the public door: one project in line, and it writes down what it hears."""
+
+    def __init__(self, stop, kept=True):
+        self.stop, self.kept, self.heard, self.left = stop, kept, [], [
+            {"id": "job-from-the-door", "name": "owner/project", "goals": ["gitleaks.other"], "private": True, "token": "t0ken"}
+        ]
+
+    def say(self, what, **fields):
+        self.heard.append((what, fields))
+        if what == "next" and not self.left:
+            self.stop.set()
+        return self.left.pop() if what == "next" and self.left else {"kept": self.kept}
+
+    insist = say
+
+
+def run(tmp_path, kept, joined):
+    stop, tokens, used = threading.Event(), {}, []
+    door = Door(stop, kept)
+    finding = Finding(id="", tool="T", rule="r", title="t", file="a.py", line=1, tool_severity="low", evidence="a private log")
+    item = ReviewedFinding(finding=finding, review=Review(verdict="unreviewed", severity="low", reason="", reviewed_by="T"))
+
+    def work(job, source, progress):
+        used.append((source, tokens.get(job.id)))
+        return Report([CheckResult(check="code", outcome="review", summary="", items=[item])], joined=joined)
+
+    line = Remote(door, work, tmp_path, None)
+    serve(door, line, tokens, stop)
+    return door, line, tokens, used
+
+
+def test_the_report_goes_to_the_door_and_nothing_stays_here(tmp_path):
+    door, line, tokens, used = run(tmp_path, kept=True, joined=True)
+    said = next(fields for what, fields in door.heard if what == "done")
+    assert said["id"] == "job-from-the-door" and said["state"] == "done" and "# Hack Box Jungle" in said["report"]
+    assert "a private log" not in str(door.heard)
+    assert used == [("https://github.com/owner/project", "t0ken")] and tokens == {}
+    assert list(tmp_path.glob("*.json")) == [] and line.waiting() == 0
+
+
+def test_a_report_deleted_by_its_owner_is_forgotten(tmp_path):
+    _, line, _, _ = run(tmp_path, kept=False, joined=False)
+    assert list(tmp_path.glob("*.json")) == [] and line.get("job-from-the-door") is None
+
+
+def test_a_report_that_the_ai_has_not_finished_stays_until_then(tmp_path):
+    run(tmp_path, kept=True, joined=False)
+    assert len(list(tmp_path.glob("*.json"))) == 1

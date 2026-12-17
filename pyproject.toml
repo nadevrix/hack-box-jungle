@@ -19,6 +19,7 @@ dev = ["pytest>=8", "httpx>=0.27"]
 check-audit = "check_audit.cli:main"
 check-configure = "check_audit.configure:main"
 check-web = "check_audit.server:main"
+check-kitchen = "check_audit.kitchen:main"
 
 [build-system]
 requires = ["hatchling"]

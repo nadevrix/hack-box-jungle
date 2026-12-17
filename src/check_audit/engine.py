@@ -55,6 +55,7 @@ def audit(
     minds: Minds,
     *,
     run: Runner = run_local,
+    token: str = "",
     progress: Callable[[str | CheckResult], None] = lambda _: None,
 ) -> Report:
     """``progress`` gets "where|detail" for each step, and each pack when its tools are done."""
@@ -65,7 +66,7 @@ def audit(
     packs = [pack for pack in PACKS if any(g.pack == pack for g in wanted)]
     with tempfile.TemporaryDirectory(prefix="jungle-") as folder, ExitStack() as stack:
         progress("open|")
-        project = fetch(source, Path(folder) / "project")
+        project = fetch(source, Path(folder) / "project", token)
         Path(folder).chmod(0o755)
         files = files_of(project)
         # Always first: without the list of secrets nothing may reach the model.

@@ -75,7 +75,7 @@ class Line:
         if later:
             threading.Thread(target=self._keep_joining, name="check-join", daemon=True).start()
 
-    def add(self, source: str, name: str, goals: list[str], owner: str, place: str = "") -> Job:
+    def add(self, source: str, name: str, goals: list[str], owner: str, place: str = "", job_id: str = "") -> Job:
         with self._lock:
             mine = [
                 job for job in self._jobs.values()
@@ -86,7 +86,7 @@ class Line:
             if self._queue.qsize() >= MAX_WAITING:
                 raise LineFull
             job = Job(
-                id=secrets.token_urlsafe(12), owner=owner, place=place, name=name, goals=goals,
+                id=job_id or secrets.token_urlsafe(12), owner=owner, place=place, name=name, goals=goals,
                 created=time.time()
             )
             self._jobs[job.id] = job

@@ -48,7 +48,21 @@ GET /check/OWNER/PROJECT                    202 while it works, then 200 with th
 GET /check/OWNER/PROJECT?only=secrets,deps  only some of the six questions
 ```
 
-No key and no account, for public GitHub projects. The same limits as the page apply.
+No key and no account, for public GitHub projects. The same limits as the page apply. For private projects, see below.
+
+## The public page
+
+https://hack-box-jungle.michi-hack-web.workers.dev
+
+```text
+visitor -> the door (Cloudflare Worker + D1) <- the kitchen (a computer with Docker, check-kitchen)
+```
+
+- **The door** is always open. It shows the page, keeps the line in order of arrival and the reports, and lets people in. It never sees the code of a project.
+- **The kitchen** asks the door for work, so it needs no open port and no fixed address. When that computer is off, the page says that the jungle is resting, and the projects keep their place.
+- **Private projects:** the person enters with a GitHub App that can only read the projects they choose. GitHub gives the permission. A key, made on the page, only tells us whose account it is, so that an AI agent can use it.
+
+The code is in [cloud/](cloud). To run your own: create a D1 database and put its id in `cloud/wrangler.jsonc`, load `cloud/schema.sql`, set the secrets `KITCHEN_KEY` and `VAULT_KEY`, and run `wrangler deploy`. Then start `check-kitchen` with `DOOR_URL` and the same `KITCHEN_KEY`. `python cloud/test_door.py` and `cloud/test_private.py` test a door that runs with `wrangler dev`.
 
 ## Tests
 
@@ -91,7 +105,7 @@ Both are removed at the end. Containers share the kernel of the machine, so do n
 - The audited repo cannot silence the tools: its ignore files and `# nosec` comments do not count.
 - Every secret Gitleaks finds is covered before anything reaches the model, the logs or the page. A secret it misses is not.
 - The model gets the warnings, with file names and lines. It does not get the code.
-- Anyone with the link of a report can open it. There is no login yet.
+- Anyone with the link of a public report can open it. The report of a private project opens only for the account it belongs to.
 
 ## Use it well
 

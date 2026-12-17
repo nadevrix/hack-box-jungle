@@ -13,7 +13,7 @@
 
 ## Next Steps
 
-- Log in with GitHub, to read private projects with read-only access
+- A server for the kitchen, so that it does not depend on a laptop
 - Tools for Go, Rust and PHP
 - A virtual machine for each project, instead of a container
 

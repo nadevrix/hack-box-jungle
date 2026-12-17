@@ -12,7 +12,7 @@ Open this address, with the owner and the name of the GitHub project:
 
 Example: {base}/check/nadevrix/michi-hack
 
-- `202`: the project is in line or being checked. Wait 30 seconds and open the same address again. It usually takes one to five minutes.
+- `202`: the project is in line or being checked. Wait as long as the text says and open the same address again. It usually takes one to five minutes. If the text says that the jungle is resting, our computer is off: the project is saved, and it can take hours.
 - `200`: the report, in Markdown.
 - `404`: the project does not exist or is private. Only public GitHub projects work.
 - `422`: the project was refused, for example because it is too large. The text says why.
@@ -45,4 +45,13 @@ Only check projects that belong to the person, or that they have permission to c
 
 ## For private projects
 
-Not available here yet. The program is open source and can check a local folder: https://github.com/nadevrix/hack-box-jungle
+The person makes a key on {base}/private, after they enter with GitHub and choose which projects we may read. Send it in a header, with the same address:
+
+    GET {base}/check/OWNER/PROJECT
+    Authorization: Bearer jungle_...
+
+- Send the key only to {base}. Never write it in a file, a commit or a log.
+- `401`: the key was cancelled, or GitHub asks the person to enter again on that page.
+- `404`: the person has not chosen that project for us on GitHub yet.
+
+If this server has no accounts, the program is open source and can check a local folder: https://github.com/nadevrix/hack-box-jungle

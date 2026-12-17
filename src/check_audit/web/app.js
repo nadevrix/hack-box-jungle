@@ -1,3 +1,4 @@
+import { lookAt, namesOf } from "/look.js";
 import { TEXT } from "/text.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -34,6 +35,7 @@ let lookedAt = "";
 const use = (goal) => look?.useful?.[goal] ?? "yes";
 const fits = (pack) => pack.goals.filter((goal) => use(goal.id) === "yes").flatMap((goal) => goal.blades);
 let mine = { jobs: [], in_line: 0 };
+let me = null; // only where people can enter with GitHub
 let timer;
 let drawn = "";
 
@@ -73,7 +75,7 @@ function home() {
     h("section", { className: "cover" },
       h("div", { className: "sky" }), CAST.map(([name, spot, depth]) => img(name, `cast ${spot}`, { "data-depth": depth })),
       h("div", { className: "words" }, h("h1", {}, t.title), h("p", {}, t.lead)),
-      h("div", { className: "stage" }, img("explorer", "explorer"), form, error, forYourAi()),
+      h("div", { className: "stage" }, img("explorer", "explorer"), form, error, h("div", { className: "ways" }, forYourAi(), me ? h("a", { className: "for-ai", href: "/private" }, me.login ? `${t.privateTitle}: ${me.login}` : t.privateTitle) : null)),
       img("leaf-a", "leaf l1", { "data-depth": 46 }), img("leaf-b", "leaf l2", { "data-depth": 52 }), img("leaf-b", "leaf l3", { "data-depth": 40 }), img("leaf-a", "leaf l4", { "data-depth": 26 }),
       h("a", { className: "credits", href: "/credits.txt" }, t.credits)));
 }
@@ -87,6 +89,13 @@ async function lookInside() {
   if (location.pathname !== "/choose" || link !== url) return;
   if (reply?.status === 422 || reply?.status === 429) { const why = data?.detail ?? ""; return message(t.refusedTitle, t.why[why] ?? why, "explorer", short(url)); }
   look = reply?.ok ? data : null;
+  if (look?.files) {
+    const files = Array.isArray(look.files) ? look.files : await namesOf(short(url));
+    if (location.pathname !== "/choose" || link !== url) return;
+    if (files === "empty") return message(t.refusedTitle, t.why["That repo is empty."] ?? "That repo is empty.", "explorer", short(url));
+    if (files === "missing") return message(t.refusedTitle, me?.login ? t.privateNot : t.privateAsk, "explorer", short(url), h("a", { className: "btn", href: "/private" }, t.privateTitle));
+    look = files ? lookAt(files, packs) : null;
+  }
   lookedAt = url;
   chosen.clear(); editing.clear();
   packs.flatMap(fits).forEach((id) => chosen.add(id));
@@ -220,16 +229,17 @@ function steps(job) {
 const opened = new Set();
 function showLine() {
   const jobs = mine.jobs.filter(active).reverse();
-  const key = JSON.stringify([lang, "line", mine.in_line, jobs.map((j) => [j.id, j.state, j.ahead, j.step, j.results.length])]);
+  const key = JSON.stringify([lang, "line", mine.awake, mine.in_line, jobs.map((j) => [j.id, j.state, j.ahead, j.step, j.results.length])]);
   if (key === drawn) return;
   drawn = key;
   if (jobs.length === 1) opened.add(jobs[0].id);
   page("line",
     h("div", { className: "panel-head" }, h("h1", {}, t.lineTitle), h("p", { role: "status" }, t.lineLead(mine.in_line))),
+    mine.awake === false ? h("section", { className: "note unseen rest", role: "status" }, h("h3", {}, t.restTitle), h("p", {}, t.restText)) : null,
     jobs.length ? h("div", { className: "trail" }, jobs.map((job) => {
       const box = h("details", { className: `sign ${job.state}`, open: opened.has(job.id) },
         h("summary", {}, h("strong", { className: "place" }, job.state === "running" ? "1" : String(job.ahead + 1)),
-          h("div", {}, h("h2", {}, job.name), h("p", {}, job.state === "running" ? `${t.now}. ${doing(job)}` : job.ahead ? t.ahead(job.ahead) : t.nextUp)),
+          h("div", {}, h("h2", {}, job.name), h("p", {}, mine.awake === false ? t.restPlace(job.ahead + 1) : job.state === "running" ? `${t.now}. ${doing(job)}` : job.ahead ? t.ahead(job.ahead) : t.nextUp)),
           herd(order(job)), h("i", { title: t.more })),
         steps(job));
       box.addEventListener("toggle", () => { box.open ? opened.add(job.id) : opened.delete(job.id); });
@@ -294,8 +304,8 @@ function unseen(job, title = t.unreadTitle) {
   const rows = Object.entries(job.unread ?? {});
   return rows.length ? h("section", { className: "note unseen" }, h("h3", {}, title), rows.map(([name, n]) => h("p", {}, t.unread(n, name)))) : null;
 }
-function message(title, text, face, name) {
-  page("answer none_", h("section", { className: "reveal none_" }, img(face), h("div", {}, name ? h("p", { className: "name" }, name) : null, h("h1", {}, title), h("p", {}, text), button(t.again, "/"))));
+function message(title, text, face, name, more) {
+  page("answer none_", h("section", { className: "reveal none_" }, img(face), h("div", {}, name ? h("p", { className: "name" }, name) : null, h("h1", {}, title), h("p", {}, text), more, button(t.again, "/", more ? "stone" : ""))));
 }
 function showReport(job) {
   const key = JSON.stringify([lang, job.id, job.state, job.joined, job.tired, job.results?.flatMap((r) => r.items).length]);
@@ -320,6 +330,72 @@ function showReport(job) {
       h("aside", { className: "map" }, h("h2", {}, t.summary),
         h("dl", {}, [[t.heavyCount, count("critical", "high")], [t.mediumCount, count("medium")], [t.lowCount, count("low")]].map(([a, b]) => h("div", {}, h("dt", {}, a), h("dd", {}, String(b))))),
         copyButton(job), button(t.download, `/api/audits/${job.id}/report.md`, "stone wide"), button(t.again, "/", "stone wide"))));
+}
+
+/* 5. Private projects: GitHub gives the permission, and a key lets the person's AI use it. */
+const send = (path, method = "POST") => fetch(path, { method }).then(async (reply) => ({ ok: reply.ok, ...(await reply.json().catch(() => ({}))) })).catch(() => ({ ok: false, detail: t.offline }));
+async function copy(node, text, again) {
+  try { await navigator.clipboard.writeText(text); node.textContent = t.copied; } catch { node.textContent = t.notCopied; }
+  setTimeout(() => { node.textContent = again; }, 2500);
+}
+function showPrivate() {
+  if (!me) return go("/");
+  const box = h("div", { className: "private" });
+  page("choose", h("div", { className: "panel-head" }, h("h1", {}, t.privateTitle), h("p", {}, t.privateLead)), box);
+  me.login ? signedIn(box) : signIn(box);
+}
+function signIn(box) {
+  const error = h("p", { className: "error", role: "alert", hidden: true });
+  const enter = h("button", { type: "button", className: "btn", onclick: start }, t.enter);
+  box.replaceChildren(h("section", { className: "sheet" }, h("h2", {}, t.beforeTitle), h("ul", {}, t.before.map((row) => h("li", {}, row))), enter, error));
+  async function start() {
+    enter.disabled = true;
+    const said = await send("/api/login");
+    enter.disabled = false;
+    if (!said.ok) { error.textContent = t.why[said.detail] ?? said.detail; error.hidden = false; return; }
+    const wait = h("p", { role: "status" }, t.codeWait);
+    const copier = h("button", { type: "button", className: "btn stone", onclick: () => copy(copier, said.code, t.codeCopy) }, t.codeCopy);
+    box.replaceChildren(h("section", { className: "sheet" }, h("h2", {}, t.codeTitle), h("p", { className: "code" }, said.code),
+      h("div", { className: "acts" }, copier, h("a", { className: "btn", href: said.address, target: "_blank", rel: "noopener" }, t.codeOpen)), wait, h("p", {}, h("small", {}, t.codeWarn))));
+    let every = said.every;
+    while (box.isConnected) {
+      await new Promise((next) => setTimeout(next, every * 1000));
+      if (!box.isConnected) return;
+      const { state } = await send("/api/login/done");
+      if (state === "in") { me = await (await fetch("/api/me")).json(); lookedAt = ""; return showPrivate(); }
+      if (state === "slow") every += 5;
+      if (state === "expired") { wait.textContent = t.codeOld; return; }
+    }
+  }
+}
+async function signedIn(box) {
+  const list = h("div", { role: "status" }, t.reposWait);
+  const place = h("div", {});
+  const install = `https://github.com/apps/${me.app}/installations/new`;
+  const leave = h("button", { type: "button", className: "btn stone", onclick: async () => {
+    if (!confirm(t.leaveAsk)) return;
+    const said = await send("/api/me", "DELETE");
+    if (said.ok) { me = { ...me, login: "", key: false }; showPrivate(); }
+  } }, t.leave);
+  const makeKey = h("button", { type: "button", className: "btn", onclick: async () => {
+    if (me.key && !confirm(t.keyAgain)) return;
+    const said = await send("/api/key");
+    if (!said.ok) return;
+    me.key = true;
+    const words = t.askPrivate(location.origin, said.key);
+    const copier = h("button", { type: "button", className: "btn", onclick: () => copy(copier, words, t.keyCopy) }, t.keyCopy);
+    place.replaceChildren(h("p", { className: "code key" }, said.key), h("p", {}, t.keyOnce), copier);
+  } }, me.key ? t.keyNew : t.keyMake);
+  const dropKey = me.key ? h("button", { type: "button", className: "btn stone", onclick: async () => { if ((await send("/api/key", "DELETE")).ok) { me.key = false; showPrivate(); } } }, t.keyDrop) : null;
+  box.replaceChildren(
+    h("section", { className: "sheet" }, h("h2", {}, `${t.hello} ${me.login}`), list, h("div", { className: "acts" }, h("a", { className: "btn", href: install, target: "_blank", rel: "noopener" }, t.reposPick), h("button", { type: "button", className: "btn stone", onclick: showPrivate }, t.reposAgain))),
+    h("section", { className: "sheet" }, h("h2", {}, t.keyTitle), h("p", {}, t.keyText), h("div", { className: "acts" }, makeKey, dropKey), place),
+    h("section", { className: "sheet" }, h("h2", {}, t.leaveTitle), h("p", {}, t.leaveText), leave));
+  const reply = await fetch("/api/repos").catch(() => null);
+  const data = await reply?.json().catch(() => null);
+  if (reply?.status === 401) { me.login = ""; return box.isConnected ? showPrivate() : null; }
+  const repos = data?.repos ?? [];
+  list.replaceChildren(repos.length ? h("ul", { className: "repos" }, repos.map((repo) => h("li", {}, h("button", { type: "button", onclick: () => { link = `https://github.com/${repo.name}`; store.set("link", link); go("/choose"); } }, bold(repo.name), h("span", { className: `stamp ${repo.private ? "review" : ""}` }, repo.private ? t.privateWord : t.publicWord))))) : h("p", {}, t.reposNone));
 }
 
 /* Moving around */
@@ -357,7 +433,7 @@ function route() {
   const path = location.pathname;
   const here = path === "/line" ? "line" : path === "/answers" || path.startsWith("/r/") ? "answers" : "home";
   for (const node of document.querySelectorAll("[data-nav]")) node.dataset.nav === here ? node.setAttribute("aria-current", "page") : node.removeAttribute("aria-current");
-  if (path === "/choose") choose(); else if (here === "home") home();
+  if (path === "/choose") choose(); else if (path === "/private") showPrivate(); else if (here === "home") home();
   tick();
 }
 function go(path) { history.pushState({}, "", path); route(); scrollTo(0, 0); }
@@ -376,5 +452,6 @@ if (matchMedia("(hover: hover) and (prefers-reduced-motion: no-preference)").mat
     for (const node of document.querySelectorAll("[data-depth]")) node.style.translate = `${-x * node.dataset.depth}px ${-y * node.dataset.depth * 0.6}px`;
   }, { passive: true });
 }
+try { const reply = await fetch("/api/me"); if (reply.ok) me = await reply.json(); } catch { /* this server has no accounts */ }
 try { packs = (await (await fetch("/api/packs")).json()).filter((pack) => pack.id in ANIMAL); } catch { packs = []; }
 route();

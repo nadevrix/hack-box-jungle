@@ -1,0 +1,62 @@
+"""Tests for the door. Start it first: wrangler dev --port 8787 --local. Then: python cloud/test_door.py"""
+
+import json
+import time
+
+from helpers import URL, ask, kitchen, new
+
+OTHER = f"other-{int(time.time())}"  # the same report is kept for an hour, so each run asks for a new one
+REPO = "https://github.com/owner/project"
+while kitchen("next")[1].get("id"):  # empty the line of an older run
+    pass
+ana, leo = new(), new()
+assert kitchen("next", key="x" * 64)[0] == 404, "only our computer gets work"
+
+for bad in ("project", "https://gitlab.com/a/b", "https://github.com/owner", "https://github.com/owner/..", REPO + "/tree/main", "https://github.com.evil.example/a/b"):
+    assert ask("/api/audits", form={"repo": bad, "goals": "gitleaks.other"}, cookie=ana)[0] == 422, bad
+assert ask("/api/audits", form={"repo": REPO, "goals": "nope"}, cookie=ana)[0] == 422
+assert ask("/api/audits", form={"repo": REPO, "goals": "gitleaks.other"}, cookie=ana, Origin="https://evil.example")[0] == 403
+
+ids = []
+for cookie, ip in ((ana, "203.0.113.2"), (leo, "203.0.113.3"), (ana, "203.0.113.2")):
+    code, body, _ = ask("/api/audits", form={"repo": REPO, "goals": ["gitleaks.other", "osv"]}, cookie=cookie, ip=ip)
+    assert code == 202, body
+    ids.append(json.loads(body)["id"])
+assert ask("/api/audits", form={"repo": REPO, "goals": "osv"}, cookie=ana, ip="203.0.113.9")[0] == 429, "two for each visitor"
+assert ask("/api/audits", form={"repo": REPO, "goals": "osv"}, cookie=new(), ip="203.0.113.2")[0] == 429, "a new cookie is not a new visitor"
+seen = json.loads(ask("/api/mine", cookie=ana)[1])
+assert [j["id"] for j in seen["jobs"]] == [ids[2], ids[0]] and seen["in_line"] == 3 and seen["awake"] is True
+assert seen["jobs"][0]["ahead"] == 2, "order of arrival, with everybody"
+
+work = kitchen("next")[1]
+assert work["id"] == ids[0] and work["goals"] == ["gitleaks.other", "osv"] and work["token"] == ""
+kitchen("step", id=ids[0], step="secrets|Gitleaks", results=[])
+assert json.loads(ask(f"/api/audits/{ids[0]}", cookie=ana)[1])["step"] == "secrets|Gitleaks"
+assert kitchen("next")[1]["id"] == ids[0], "a computer that was turned off goes on with the same project"
+done = {"state": "done", "message": "", "results": [{"check": "secrets", "outcome": "pass", "items": []}], "unread": {}, "report": "# R", "joined": False, "tired": False}
+assert kitchen("done", id=ids[0], **done)[1]["kept"]
+assert ask(f"/api/audits/{ids[0]}/report.md")[1] == "# R"
+assert kitchen("done", id=ids[0], **{**done, "joined": True, "report": "# R2"})[1]["kept"], "the AI improves it later"
+assert ask(f"/api/audits/{ids[0]}/report.md")[1] == "# R2"
+assert kitchen("next")[1]["id"] == ids[1]
+for job in ids[1:]:
+    kitchen("next")
+    kitchen("done", id=job, **done)
+
+code, body, headers = ask(f"/check/owner/{OTHER}?only=secrets", ip="203.0.113.4")
+assert code == 202 and headers["Retry-After"] == "30" and "Set-Cookie" not in headers
+assert ask(f"/check/Owner/{OTHER}?only=secrets", ip="203.0.113.5")[0] == 202
+job = kitchen("next")[1]
+assert job["name"] == f"owner/{OTHER}" and not kitchen("alive")[1]
+kitchen("done", id=job["id"], **done)
+assert ask(f"/check/owner/{OTHER}?only=secrets")[0] == 200 and not kitchen("next")[1]
+assert ask(f"/check/owner/{OTHER}?only=all")[0] == 422 and ask("/check/owner/..%2f..")[0] == 404
+assert ask(f"/check/owner/{OTHER}", Authorization="Bearer jungle_" + "x" * 43)[0] == 401
+
+for path, method in (("/api/repos", "GET"), ("/api/key", "POST"), ("/api/me", "DELETE")):
+    assert ask(path, method, cookie=ana)[0] == 401, path
+assert json.loads(ask("/api/me", cookie=ana)[1]) == {"app": "hack-box-jungle", "login": "", "key": False}
+assert URL in ask("/llms.txt")[1] and "{base}" not in ask("/llms.txt")[1]
+code, body, headers = ask("/choose", Accept="text/html", **{"Sec-Fetch-Mode": "navigate"})
+assert code == 200 and "Hack Box Jungle" in body and "api.github.com" in headers["Content-Security-Policy"]
+print("the door works")

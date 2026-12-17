@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import shutil
@@ -28,12 +29,12 @@ class IntakeError(ValueError):
     """The project was refused; the message is safe to show to the user."""
 
 
-def fetch(source: str, dest: Path) -> Path:
+def fetch(source: str, dest: Path, token: str = "") -> Path:
     """Clone a public GitHub repo into ``dest``. Folders are for the terminal only."""
 
     dest.mkdir(parents=True, exist_ok=False)
     if source.startswith("https://"):
-        _clone(source, dest)
+        _clone(source, dest, token=token)
     elif Path(source).is_dir():
         _copy(Path(source), dest)
     else:
@@ -44,7 +45,7 @@ def fetch(source: str, dest: Path) -> Path:
     return dest
 
 
-def _git(*args: str, home: Path, timeout: int = CLONE_TIMEOUT) -> subprocess.CompletedProcess[str]:
+def _git(*args: str, home: Path, timeout: int = CLONE_TIMEOUT, token: str = "") -> subprocess.CompletedProcess[str]:
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(home),
@@ -52,6 +53,13 @@ def _git(*args: str, home: Path, timeout: int = CLONE_TIMEOUT) -> subprocess.Com
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_LFS_SKIP_SMUDGE": "1",
     }
+    if token:
+        # In the environment, so it is not in the list of processes, and git does not write it on disk.
+        login = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env |= {
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {login}",
+        }
     command = [
         "git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
         "-c", "protocol.https.allow=always", "-c", "core.quotePath=false", *args,
@@ -62,12 +70,12 @@ def _git(*args: str, home: Path, timeout: int = CLONE_TIMEOUT) -> subprocess.Com
         raise IntakeError("The repo took too long to download.") from exc
 
 
-def _clone(url: str, dest: Path, *extra: str, timeout: int = CLONE_TIMEOUT) -> None:
+def _clone(url: str, dest: Path, *extra: str, timeout: int = CLONE_TIMEOUT, token: str = "") -> None:
     if not REPO_URL.fullmatch(url):
         raise IntakeError("Paste a public link like https://github.com/owner/project.")
     done = _git(
         "clone", "--quiet", "--no-checkout", "--depth", "1", "--no-tags", "--single-branch", *extra, "--", url, str(dest),
-        home=dest, timeout=timeout,
+        home=dest, timeout=timeout, token=token,
     )
     if done.returncode != 0:
         if re.search(r"index-pack|[Ff]ile too large", done.stderr):
