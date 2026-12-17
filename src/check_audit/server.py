@@ -183,6 +183,7 @@ def main() -> None:
         create_app(work, Path(os.environ.get("CHECK_DATA", "data")), lambda results: join_later(results, minds)),
         host=os.environ.get("CHECK_HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8000")),
+        access_log=False,  # addresses of visitors are not kept
     )
 
 

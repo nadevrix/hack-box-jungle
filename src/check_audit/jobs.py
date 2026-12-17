@@ -21,8 +21,9 @@ MAX_WAITING = 20
 MAX_EACH = 2  # projects of one visitor in the line at the same time
 KEEP = 200
 Later = Callable[[list[CheckResult]], list[CheckResult] | None]
-MAX_TRIES = 12
-REST_SECONDS = 300
+MAX_TRIES = 8
+# A question we hang up on keeps its place on Cortensor for about 15 minutes, so we let the places empty.
+REST_SECONDS = 1200
 Work = Callable[["Job", str, Callable[[str | CheckResult], None]], Report]
 
 
@@ -54,7 +55,7 @@ class Job(BaseModel):
 class Line:
     def __init__(self, work: Work, folder: Path, later: Later | None = None) -> None:
         self._work, self._folder, self._later = work, folder, later
-        self._rest = 0.0  # no second tries before this moment
+        self._rest = time.monotonic() + REST_SECONDS  # no second tries before this moment
         folder.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, Job] = {}
         self._sources: dict[str, str] = {}
@@ -117,7 +118,10 @@ class Line:
             try:
                 job = self._jobs[self._queue.get(timeout=5)]
             except queue.Empty:
-                self._try_again()
+                try:
+                    self._try_again()
+                except Exception:
+                    log.exception("A second try stopped")  # the line must go on
                 continue
             source = self._sources.pop(job.id)
             job.state = "running"
@@ -153,7 +157,7 @@ class Line:
 
         if self._later is None or time.monotonic() < self._rest:
             return
-        late = [j for j in self._jobs.values() if j.state == "done" and not j.joined and j.tries < MAX_TRIES]
+        late = [j for j in list(self._jobs.values()) if j.state == "done" and not j.joined and j.tries < MAX_TRIES]
         if not late:
             return
         job = min(late, key=lambda j: (j.tries, j.created))

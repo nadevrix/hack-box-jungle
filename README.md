@@ -2,7 +2,7 @@
 
 **There are beasts in your code.** Paste a public GitHub link, choose what you want to know, and get one ordered list of what is dangerous and how to fix it.
 
-Ten security tools look at the project. Each one speaks its own language and several tell the same problem. An [OpenMinion](https://github.com/openminion/openminion) agent on Cortensor Portal finds the repeated ones and writes one line with what all of them said.
+Ten security tools look at the project. Each one speaks its own language and several tell the same problem. Two [OpenMinion](https://github.com/openminion/openminion) agents on Cortensor Portal find the repeated ones and write one line with what all of them said.
 
 Built for Cortensor Hackathon #5 on `openminion==0.1.27`. MIT license. Photo credits are in [credits.txt](src/check_audit/web/credits.txt).
 
@@ -29,7 +29,7 @@ pip install -e .
 docker/build.sh                             # four images, about 2.2 GB
 
 export CORTENSOR_API_KEY=...                # free at https://portal.cortensor.network
-check-configure --model oss-20b             # writes .openminion/agents.json, without the key
+check-configure --model oss-20b --comparer gemma4    # writes .openminion/, without the key
 check-audit examples/leaky-shop             # in the terminal: it starts, but is full of holes
 check-audit examples/broken-shop            # it does not start, and the report says why
 check-web                                   # or the page, at http://127.0.0.1:8000
@@ -45,24 +45,27 @@ Any OpenMinion provider works, for example `check-configure --provider openai --
 pip install -e '.[dev]' && pytest
 ```
 
-They need no key. Seven of them run the real OpenMinion loop against a scripted model on localhost. Tests that need Docker are skipped if `docker/build.sh` was not run.
+They need no key. Nine of them run the real OpenMinion loop against a scripted model on localhost. Tests that need Docker are skipped if `docker/build.sh` was not run.
 
 With a key, `python evals/join.py .openminion/agents.json oss-20b` asks the real model to find three repeated pairs among ten warnings.
 
 ## How the OpenMinion SDK is used
 
 ```text
-GitHub link -> line -> tools -> one small translator per tool -> Agent joins -> ordered list
+GitHub link -> line -> tools -> a small translator per tool -> comparer -> hands -> ordered list
 ```
 
-1. Plain code runs the tools and turns each format into the same short line. Wapiti alone writes about 50,000 characters for a five-page app, and the model never sees them.
-2. For each batch of up to 25 lines, a new `Agent` gets one `@tool`, `READ_ONLY`: `submit_groups(groups, lines)`. It sends the numbers that tell the same problem, and one line for each group.
-3. Code checks the answer. A number that is not in the list, or used twice, is rejected and the model tries again. If a joined line has a version, CVE or other number that no tool said, we drop that line and keep the tool's own words.
-4. When the answer is saved, `cancel_event` ends the turn. This skips the closing model calls.
-5. `ProviderError` and `TurnTimeoutError` mean another try, for up to 15 minutes. If the model never answers, the list comes out complete, with its repeated lines.
-6. Plain code puts the list in order, using the severity that came with each warning.
+1. Plain code runs the tools and turns each format into the same short line. Wapiti alone writes about 50,000 characters for a five-page app, and the models never see them.
+2. **The comparer** is an `Agent` with no tools. It reads up to 25 lines and answers in JSON text: which numbers tell the same problem, and one line for each group.
+3. **The hands** are a second `Agent` with one `@tool`, `READ_ONLY`: `submit_groups(groups, lines)`. It takes that answer, removes a group that is clearly wrong, and presses the button.
+4. Both answers pass the same check in plain code. A number that is not in the list, or used twice, is rejected. If a joined line has a version, CVE or other number that no tool said, we drop that line and keep the tool's own words.
+5. When an answer is saved, `cancel_event` ends the turn. This skips the closing model calls.
+6. `ProviderError` and `TurnTimeoutError` mean another try. What was compared is never lost: if the hands fail, code uses it as it is. If nobody answers in time, the report comes out complete, with its repeated lines, and the server asks again when the line is empty.
+7. Plain code puts the list in order, using the severity that came with each warning.
 
-The agent does not decide if a warning is true. We tried that and turned it off: see [What We Learned](WHAT_WE_LEARNED.md). It is still there as `check-audit --judge`.
+On Portal we use `gemma4` to compare and `oss-20b` as the hands. With one model, the hands do both things.
+
+The agents do not decide if a warning is true. We tried that and turned it off: see [What We Learned](WHAT_WE_LEARNED.md). It is still there as `check-audit --judge`.
 
 ## Safety
 

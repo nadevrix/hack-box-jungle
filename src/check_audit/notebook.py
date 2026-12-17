@@ -30,7 +30,11 @@ ORDER: dict[Severity, int] = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 COMPARE_SECONDS = 300
 HANDS_SECONDS = 300
 PAUSE_SECONDS = 25
-STARTS = (0, 150)  # when each asker begins
+# When each asker begins. Silence does not say if a model is thinking or lost, so the same question
+# goes out again: soon for the fast model, later for the slow one.
+# Not more than two: a question we leave behind keeps one of the few places of the model.
+COMPARE_STARTS = (0, 90)
+HANDS_STARTS = (0, 180)
 MAX_LISTED = 25
 COMPARER = "comparer.json"  # its config sits next to the main one
 
@@ -42,7 +46,7 @@ _TASK = (
 
 def _turn(
     name: str, instructions: str, message: str, buttons: list[Callable], done: Event, config_path: str,
-    read: Callable[[str], None], seconds: float,
+    read: Callable[[str], None], seconds: float, starts: tuple[int, ...],
 ) -> bool:
     """One question, asked again until ``done`` or until the time is over.
 
@@ -70,7 +74,7 @@ def _turn(
                 done.wait(pause)
                 pause = min(pause * 2, 120)  # do not spend the quota knocking on a full door
 
-    askers = [Thread(target=ask, args=(wait,), name=f"asker-{n}", daemon=True) for n, wait in enumerate(STARTS)]
+    askers = [Thread(target=ask, args=(wait,), name=f"asker-{n}", daemon=True) for n, wait in enumerate(starts)]
     for asker in askers:
         asker.start()
     done.wait(seconds)
@@ -183,7 +187,7 @@ def _ask_same(group: list[ReviewedFinding], config_path: str) -> Groups | None:
         _turn(
             "comparer", "You compare notes from different security tools. Answer only with JSON.",
             f'{_RULES}{rows}\n\nAnswer only with JSON, like this: {{"groups": [[1, 2]], "lines": ["..."]}}',
-            [], compared.done, str(other), compared.read, COMPARE_SECONDS,
+            [], compared.done, str(other), compared.read, COMPARE_SECONDS, COMPARE_STARTS,
         )
         if compared.answered:
             return _press(compared.groups, rows, known, config_path)
@@ -214,7 +218,7 @@ def _press(compared: Groups | None, rows: str, known: set[int], config_path: str
     _turn(
         "hands",
         f"You keep the list of a security report. Call the function submit_groups once. It is the only function.\n{_TASK}",
-        message, [submit_groups], sheet.done, config_path, sheet.read, HANDS_SECONDS,
+        message, [submit_groups], sheet.done, config_path, sheet.read, HANDS_SECONDS, HANDS_STARTS,
     )
     return sheet.groups if sheet.answered else compared
 

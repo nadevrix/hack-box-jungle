@@ -8,6 +8,10 @@
 
 **One question with the whole list beats many small ones.** Comparing warnings one by one sounds lighter. On a network where each answer takes minutes, the number of questions is the cost.
 
+**Read the log before blaming the model.** For a day we thought the model was failing. The log showed right answers that we lost ourselves: one behind an extra question, one written as text, one that came 21 seconds after our own limit.
+
+**Do not crowd a shared network.** Two exams left running at the same time filled the five places of the model, and then every request said "capacity full". We had made our own outage.
+
 **Keep what the tools said.** The joined line is the title, and the original words stay under it. Code drops a joined line that has a number no tool said.
 
 **A failure must never look like a pass.** When a tool cannot run, or no tool reads a language, the report says so. If the model never answers, the list comes out complete, only with repeated lines.
