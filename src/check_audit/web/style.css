@@ -177,7 +177,7 @@ nav b{min-width:1.5rem;padding:0 .4rem;border-radius:99px;text-align:center;back
 .ways{display:flex;flex-wrap:wrap;justify-content:center;gap:0 .8rem}.ways .for-ai{margin:.9rem 0 0;text-decoration:none}
 .private{display:grid;gap:1.4rem;max-width:56rem;margin:0 auto;padding:0 var(--edge) 4rem}
 .sheet{background:var(--paper) center/cover;color:var(--ink);border-radius:1rem;padding:1.6rem 1.8rem;box-shadow:var(--sheet)}.sheet h2{font:400 1.5rem/1.15 var(--head);margin:0 0 .7rem}.sheet p{margin:.5rem 0;max-width:68ch}.sheet ul{margin:.4rem 0 1rem;padding-left:1.2rem}.sheet li{margin:.35rem 0}.sheet .acts{display:flex;flex-wrap:wrap;gap:.8rem;margin:1rem 0}
-.code{font:700 2.4rem/1.2 ui-monospace,"DejaVu Sans Mono",monospace;letter-spacing:.08em;background:var(--planks) center/cover;color:#fff;border-radius:.7rem;padding:1rem 1.2rem;text-align:center}.code.key{font-size:1rem;letter-spacing:0;overflow-wrap:anywhere;text-align:left;max-width:none!important}
+.ticket{font:700 2.4rem/1.2 ui-monospace,"DejaVu Sans Mono",monospace;letter-spacing:.08em;background:var(--planks) center/cover;color:#fff;border-radius:.7rem;padding:1rem 1.2rem;text-align:center}.ticket.key{font-size:1rem;letter-spacing:0;overflow-wrap:anywhere;text-align:left;max-width:none!important}
 .repos{list-style:none;padding:0!important;max-height:22rem;overflow:auto}.repos button{display:flex;justify-content:space-between;align-items:center;gap:1rem;width:100%;padding:.7rem .4rem;border:0;border-bottom:2px dotted #a98d5c;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}.repos button:hover{background:#7a541f22}
 .rest{max-width:84rem;margin:0 auto 1.4rem!important}
 

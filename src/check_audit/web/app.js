@@ -355,7 +355,7 @@ function signIn(box) {
     if (!said.ok) { error.textContent = t.why[said.detail] ?? said.detail; error.hidden = false; return; }
     const wait = h("p", { role: "status" }, t.codeWait);
     const copier = h("button", { type: "button", className: "btn stone", onclick: () => copy(copier, said.code, t.codeCopy) }, t.codeCopy);
-    box.replaceChildren(h("section", { className: "sheet" }, h("h2", {}, t.codeTitle), h("p", { className: "code" }, said.code),
+    box.replaceChildren(h("section", { className: "sheet" }, h("h2", {}, t.codeTitle), h("p", { className: "ticket" }, said.code),
       h("div", { className: "acts" }, copier, h("a", { className: "btn", href: said.address, target: "_blank", rel: "noopener" }, t.codeOpen)), wait, h("p", {}, h("small", {}, t.codeWarn))));
     let every = said.every;
     while (box.isConnected) {
@@ -386,7 +386,7 @@ async function signedIn(box) {
     me.key = true;
     const words = t.askPrivate(location.origin, said.key);
     const copier = h("button", { type: "button", className: "btn", onclick: () => copy(copier, words, t.keyCopy) }, t.keyCopy);
-    place.replaceChildren(h("p", { className: "code key" }, said.key), h("p", {}, t.keyOnce), copier);
+    place.replaceChildren(h("p", { className: "ticket key" }, said.key), h("p", {}, t.keyOnce), copier);
   } }, me.key ? t.keyNew : t.keyMake);
   const dropKey = me.key ? h("button", { type: "button", className: "btn stone", onclick: async () => { if ((await send("/api/key", "DELETE")).ok) { me.key = false; showPrivate(); } } }, t.keyDrop) : null;
   box.replaceChildren(
