@@ -2,6 +2,7 @@ const en = {
   skip: "Skip to content", navHome: "Project", navLine: "Line", navAnswers: "Answers", other: "ES",
   title: "There are beasts in your code", lead: "Give us your GitHub. We go in, we find what is dangerous, and we tell you how to fix it.",
   repo: "GitHub link", next: "Next", noRepo: "Paste a link like https://github.com/you/project", credits: "Photo credits",
+  askButton: "Or let your AI do it: copy the message", askCopied: "Copied. Paste it to your AI, with your project", askAi: (site, project) => `Read ${site}/llms.txt and use it to check my project ${project}. Show me what it finds, the most serious first, and ask me before you change anything.`,
   chooseTitle: "What do you want to know?", chooseLead: "Choose one or all of them. We pick the tools.", change: "Change project",
   white: "White box", whiteText: "We read your code", black: "Black box", blackText: "We turn your project on and look at it from outside",
   packs: {
@@ -72,6 +73,7 @@ const es = {
   skip: "Ir al contenido", navHome: "Proyecto", navLine: "Cola", navAnswers: "Respuestas", other: "EN",
   title: "Hay fieras sueltas en tu código", lead: "Danos tu GitHub. Entramos, encontramos lo peligroso y te decimos cómo arreglarlo.",
   repo: "Enlace de GitHub", next: "Siguiente", noRepo: "Pega un enlace como https://github.com/tu/proyecto", credits: "Créditos de las fotos",
+  askButton: "O que lo haga tu IA: copia el mensaje", askCopied: "Copiado. Pégaselo a tu IA, con tu proyecto", askAi: (site, project) => `Lee ${site}/llms.txt y úsalo para revisar mi proyecto ${project}. Muéstrame lo que encuentre, empezando por lo más grave, y pregúntame antes de cambiar algo.`,
   chooseTitle: "¿Qué quieres saber?", chooseLead: "Elige uno o todos. Nosotros ponemos las herramientas.", change: "Cambiar proyecto",
   white: "Caja blanca", whiteText: "Leemos tu código", black: "Caja negra", blackText: "Encendemos tu proyecto y lo miramos desde fuera",
   packs: {

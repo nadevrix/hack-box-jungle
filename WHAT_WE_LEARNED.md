@@ -20,6 +20,8 @@
 
 **A safer setting can blind a tool.** To close the network we told OSV-Scanner not to look up what each library brings along. All tests passed, and a project with three known holes came out as "Clear". We saw it by comparing with an older report. Now that lookup goes through the closed proxy, and a test needs it.
 
+**Test the big projects again after every change.** The closed proxy cut any download that took more than a minute. Small projects passed and every test was green, but the bigger Next.js projects stopped installing. An AI agent using our own address showed it.
+
 **The audited project fights back.** A repo can carry its own ignore files. Our test found that Gitleaks still obeys a `.gitleaksignore` in the project when another path is given, so we delete it from our copy.
 
 **Read the scale of each tool.** Wapiti uses 0 to 4. We guessed it wrong at first, and a command hole came out as "medium". Running it on our own broken sample showed it.

@@ -7,3 +7,4 @@
 - White box and black box tests of a public GitHub project
 - One ordered list, where the AI joins what several tools say about the same problem
 - Page in English and Spanish, terminal command, and a Markdown report
+- One open address for AI agents, with its instructions in `/llms.txt`

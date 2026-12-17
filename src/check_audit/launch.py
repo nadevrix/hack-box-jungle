@@ -23,7 +23,7 @@ from .scanners import ScanError, mask, store_network
 from .shell import MAX_OUTPUT, run_capped
 
 IMAGE = "check-runner:0.1.0"
-NODE_IMAGE = "node:22-slim"
+NODE_IMAGE = "node:24-slim"
 FONTS = Path(__file__).parent / "rules" / "fonts.js"
 OUTSIDE_IMAGE = "check-outside:0.1.0"
 URL = "http://127.0.0.1:8000"

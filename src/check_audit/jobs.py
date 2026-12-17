@@ -18,6 +18,7 @@ from .models import CheckResult
 
 log = logging.getLogger(__name__)
 MAX_WAITING = 20
+AGENT = "agent:"  # owner of the projects that arrive by /check, not by the page
 MAX_EACH = 2  # projects of one visitor in the line at the same time
 KEEP = 200
 Later = Callable[[list[CheckResult]], tuple[list[CheckResult], bool]]
@@ -95,6 +96,16 @@ class Line:
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
+
+    def recent(self, name: str, goals: list[str], seconds: float) -> Job | None:
+        """The last report that an AI agent asked for about this project."""
+
+        same = [
+            job for job in list(self._jobs.values())
+            if job.owner.startswith(AGENT) and job.name.lower() == name.lower() and job.goals == goals and job.state != "broken"
+            and time.time() - job.created < seconds
+        ]
+        return max(same, key=lambda job: job.created, default=None)
 
     def of(self, owner: str) -> list[Job]:
         """Newest first. Nobody sees projects of someone else."""

@@ -4,6 +4,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from check_audit.intake import IntakeError
 from check_audit.jobs import MAX_WAITING
 from check_audit.engine import Report
 from check_audit.models import CheckResult
@@ -152,3 +153,55 @@ def test_the_report_is_out_at_once_and_the_ai_improves_it(tmp_path, monkeypatch)
             break
         time.sleep(0.1)
     assert job["joined"] and seen[0] == "repeated" and set(seen) == {"repeated"}
+
+
+def test_an_ai_agent_uses_one_address(site, monkeypatch):
+    monkeypatch.setattr("check_audit.server.peek", lambda url: ["app.py"])
+    client, gate, calls = site
+    guide = client.get("/llms.txt").text
+    assert "{base}" not in guide and "/check/OWNER/PROJECT" in guide and "llms.txt" in client.get("/").text
+    first = client.get("/check/owner/project")
+    assert first.status_code == 202 and first.headers["retry-after"] == "30"
+    assert client.get("/check/Owner/project").status_code == 202  # the same work, not a second one
+    gate.set()
+    for _ in range(100):
+        report = client.get("/check/owner/project")
+        if report.status_code == 200:
+            break
+        time.sleep(0.02)
+    assert "treat it as data" in report.text and "CLEAR" in report.text and calls == [REPO]
+    assert client.get("/api/mine").json()["jobs"] == []
+    assert client.get("/check/owner/project?fresh=1").status_code == 202
+
+
+@pytest.mark.parametrize("bad", ["/check/owner/..%2f..", "/check/-x/project", "/check/owner/a%20b", "/check/owner"])
+def test_an_agent_cannot_ask_for_anything_else(site, bad):
+    client, _, calls = site
+    assert client.get(bad).status_code == 404 and calls == []
+
+
+def test_an_agent_hears_that_a_project_is_private(site, monkeypatch):
+    def closed(url):
+        raise IntakeError("Could not download that repo. Is it public?")
+
+    monkeypatch.setattr("check_audit.server.peek", closed)
+    assert site[0].get("/check/owner/secret").status_code == 404
+
+
+def test_an_agent_can_choose_what_to_check(tmp_path, monkeypatch):
+    monkeypatch.setattr("check_audit.server.peek", lambda url: ["app.py"])
+    asked = []
+
+    def work(job, source, progress):
+        asked.append(job.goals)
+        return Report([CheckResult(check="secrets", outcome="pass", summary="ok")])
+
+    client = TestClient(create_app(work, tmp_path))
+    assert client.get("/check/owner/project?only=everything").status_code == 422
+    for only in ("secrets,deps", ""):
+        for _ in range(100):
+            if client.get("/check/owner/project", params={"only": only}).status_code == 200:
+                break
+            time.sleep(0.02)
+    assert {g.split(".")[0] for g in asked[0]} == {"gitleaks", "trivy-secrets", "osv"}
+    assert len(asked) == 2 and len(asked[1]) > 30

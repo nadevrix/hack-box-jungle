@@ -47,6 +47,15 @@ const CAST = [
   ["macaw-fly", "a1", 26], ["toucan", "a2", 16], ["panther", "a3", 11],
   ["macaws", "b1", 18], ["jaguar", "b2", 12], ["morpho", "b4", 34],
 ];
+/* Most people already work with an AI: one sentence, and it does the rest. */
+function forYourAi() {
+  const node = h("button", { type: "button", className: "for-ai", onclick: async () => {
+    const project = REPO.test(link) ? link : "https://github.com/you/project";
+    try { await navigator.clipboard.writeText(t.askAi(location.origin, project)); node.textContent = t.askCopied; } catch { location.href = "/llms.txt"; return; }
+    setTimeout(() => { node.textContent = t.askButton; }, 3500);
+  } }, t.askButton);
+  return node;
+}
 function home() {
   const error = h("p", { className: "error", role: "alert", hidden: true });
   const repo = h("input", { type: "url", id: "repo", placeholder: "https://github.com/you/project", autocomplete: "off", spellcheck: false, value: link, oninput: () => { error.hidden = true; } });
@@ -64,7 +73,7 @@ function home() {
     h("section", { className: "cover" },
       h("div", { className: "sky" }), CAST.map(([name, spot, depth]) => img(name, `cast ${spot}`, { "data-depth": depth })),
       h("div", { className: "words" }, h("h1", {}, t.title), h("p", {}, t.lead)),
-      h("div", { className: "stage" }, img("explorer", "explorer"), form, error),
+      h("div", { className: "stage" }, img("explorer", "explorer"), form, error, forYourAi()),
       img("leaf-a", "leaf l1", { "data-depth": 46 }), img("leaf-b", "leaf l2", { "data-depth": 52 }), img("leaf-b", "leaf l3", { "data-depth": 40 }), img("leaf-a", "leaf l4", { "data-depth": 26 }),
       h("a", { className: "credits", href: "/credits.txt" }, t.credits)));
 }

@@ -68,6 +68,8 @@ def store_network() -> list[str]:
 def clean_leftovers() -> None:
     """Remove what a stopped server left behind. Call it only before the line starts."""
 
+    run_capped(["docker", "rm", "-f", _STORE], timeout=60)  # so a new list of places is used
+
     for kind, flag in (("container", "-aq"), ("volume", "-q")):
         words = ["ps", flag] if kind == "container" else ["volume", "ls", flag]
         for start in ("scan-", "jungle-"):

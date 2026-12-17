@@ -39,6 +39,17 @@ No key? `check-audit examples/leaky-shop --no-ai` gives the same list without jo
 
 Any OpenMinion provider works, for example `check-configure --provider openai --model gpt-4.1-mini` with `OPENAI_API_KEY`.
 
+## Let your AI use it
+
+Most people already work with an AI agent, so nobody has to learn an API. The page has a button that copies one sentence, such as "Read https://.../llms.txt and use it to check my project". The agent reads [those instructions](src/check_audit/web/llms.txt) and opens one address:
+
+```text
+GET /check/OWNER/PROJECT                    202 while it works, then 200 with the report in Markdown
+GET /check/OWNER/PROJECT?only=secrets,deps  only some of the six questions
+```
+
+No key and no account, for public GitHub projects. The same limits as the page apply.
+
 ## Tests
 
 ```bash

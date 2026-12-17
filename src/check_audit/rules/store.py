@@ -1,7 +1,10 @@
 """The only door to the internet for the containers that install: a list of places, and nothing else."""
 
+import select
 import socket
 import threading
+
+IDLE_SECONDS = 300
 
 ALLOWED = {
     "registry.npmjs.org", "pypi.org", "files.pythonhosted.org",  # packages
@@ -10,18 +13,20 @@ ALLOWED = {
 }
 
 
-def pipe(a, b):
-    try:
-        while data := a.recv(65536):
-            b.sendall(data)
-    except OSError:
-        pass
-    finally:
-        for s in (a, b):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+def relay(a, b):
+    """Pass bytes both ways. Only when both sides are quiet for a while is it over: a long download
+    says nothing in one direction, and that is fine."""
+
+    other = {a: b, b: a}
+    while True:
+        ready, _, _ = select.select([a, b], [], [], IDLE_SECONDS)
+        if not ready:
+            return
+        for side in ready:
+            data = side.recv(65536)
+            if not data:
+                return
+            other[side].sendall(data)
 
 
 def serve(client):
@@ -40,12 +45,9 @@ def serve(client):
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 return
             with socket.create_connection((host, 443), 20) as far:
-                far.settimeout(60)
+                far.settimeout(60)  # for sending; waiting is up to relay()
                 client.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
-                other = threading.Thread(target=pipe, args=(client, far), daemon=True)
-                other.start()
-                pipe(far, client)
-                other.join(5)
+                relay(client, far)
         except (OSError, ValueError):
             pass
 
