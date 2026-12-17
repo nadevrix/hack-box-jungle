@@ -52,7 +52,7 @@ No key and no account, for public GitHub projects. The same limits as the page a
 
 ## The public page
 
-https://hack-box-jungle.michi-hack-web.workers.dev
+https://hack-box-jungle.pages.dev
 
 ```text
 visitor -> the door (Cloudflare Worker + D1) <- the kitchen (a computer with Docker, check-kitchen)
@@ -62,7 +62,7 @@ visitor -> the door (Cloudflare Worker + D1) <- the kitchen (a computer with Doc
 - **The kitchen** asks the door for work, so it needs no open port and no fixed address. When that computer is off, the page says that the jungle is resting, and the projects keep their place.
 - **Private projects:** the person enters with a GitHub App that can only read the projects they choose. GitHub gives the permission. A key, made on the page, only tells us whose account it is, so that an AI agent can use it.
 
-The code is in [cloud/](cloud). To run your own: create a D1 database and put its id in `cloud/wrangler.jsonc`, load `cloud/schema.sql`, set the secrets `KITCHEN_KEY` and `VAULT_KEY`, and run `wrangler deploy`. Then start `check-kitchen` with `DOOR_URL` and the same `KITCHEN_KEY`. `python cloud/test_door.py` and `cloud/test_private.py` test a door that runs with `wrangler dev`.
+The code is in [cloud/](cloud). To run your own: create a D1 database and put its id in `cloud/wrangler.jsonc`, load `cloud/schema.sql`, set the secrets `KITCHEN_KEY` and `VAULT_KEY`, and run `wrangler deploy`. `cloud/short` is a Cloudflare Pages project that only gives the door a shorter address. Then start `check-kitchen` with `DOOR_URL` and the same `KITCHEN_KEY`. `python cloud/test_door.py` and `cloud/test_private.py` test a door that runs with `wrangler dev`.
 
 ## Tests
 
